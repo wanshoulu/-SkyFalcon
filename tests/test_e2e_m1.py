@@ -101,7 +101,6 @@ def test_e2e_m1_all(stack):
     rng = random.Random(params.seed)
     bus = Bus(site="testbed", sensor_id="eo-ir-01", port=int(BROKER_PORT))
     received_tracks: list[dict] = []
-    lags: list[float] = []
 
     def on_msg(client, userdata, msg):
         try:
