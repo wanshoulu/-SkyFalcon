@@ -153,9 +153,6 @@ def test_e2e_m1_all(stack):
     print(f"[e2e] P95 latency = {p95_ms:.1f} ms (target <500)")
 
     # 连续率：真值 vs 融合航迹（在系统输出分辨率上比对）
-    truth_series: list[list[tuple[float, float]]] = [
-        list(t) for _, _, _, t in frames
-    ]
 
     # 从收到的 track 消息重建输出航迹 samples（2Hz 聚合快照）。
     # 快照是低采样率（2Hz vs 真值 25fps）——先按 (t, x, y) 重建时间序列，
