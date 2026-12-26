@@ -54,6 +54,17 @@ M1 合成场景的「距离」用像素口径模拟：以场景中心为原点�
 
 ## 3. 验收判定流程
 
+**M1 基线数字（2026-12-26，开发机 compose 轮）**：
+
+| 指标 | 值 | 采集方式 |
+|---|---|---|
+| E2E lag P50/P95/P99 | 13/20/44ms | 容器跨轮回放，`/api/situation` lag 样本（n=115） |
+| 航迹连续率 | 100%（T3: 46 点/25s） | MQTT 订阅 `sf/testbed/cloud/track`，2Hz 间隔≤1s 口径 |
+| 契约 | 54 track 消息 0 BAD | 容器链路抓包 + `tools/check_contracts.py` |
+| 帧率 | 12.5fps 墙钟（0.5x 回放） | edge 日志 |
+
+原生链路（非容器）同口径：P95 58ms / P99 121ms。
+
 1. `pytest tests/test_e2e_m1.py -m e2e` 一键跑全链路（compose 已起）；
 2. `sim/metrics.py` 输出 JSON 落 `reports/m1-<date>.json`（gitignore，防大文件）；
 3. 判定：M1 口径四项（compose 起 / P95<500ms / 连续率≥80% / 契约绿）全过 → roadmap 勾选；
