@@ -55,6 +55,11 @@ def _ts_to_epoch(ts: str) -> float:
 SESSION_RESET_S = 5.0
 
 
+def _ts_iso_utc(dt: datetime) -> str:
+    """datetime → 契约 §2 UTC ISO-8601（Z，毫秒）。"""
+    return dt.strftime("%Y-%m-%dT%H:%M:%S.") + f"{dt.microsecond // 1000:03d}Z"
+
+
 def _track_payload(t: FusedTrack, last_update_iso: str) -> dict[str, Any]:
     """FusedTrack → 契约 §4 data payload（v1.1 §4a：可选 geo）。"""
     from cloud.fusion.geo import pixel_to_geo
@@ -121,7 +126,7 @@ async def run(host: str = "127.0.0.1", port: int = 1883,
     print(f"[cloud] bus started ({host}:{port}), board on :{board_port}")
 
     # 状态
-    last_publish = 0.0
+    last_publish_epoch: float | None = None  # track 发布门控（数据集秒）
     last_heartbeat = 0.0
     last_levels: dict[str, ThreatLevel] = {}
     alert_seq = 0
@@ -164,6 +169,7 @@ async def run(host: str = "127.0.0.1", port: int = 1883,
                 replay_epoch_start = msg_epoch
                 wall_epoch_start = wall_now
                 fusion.reset_time()
+                last_publish_epoch = None  # 新会话重新对齐发布节拍
                 await app.state.reset_lag()
             last_msg_epoch = msg_epoch
             if replay_epoch_start is None:
@@ -176,8 +182,10 @@ async def run(host: str = "127.0.0.1", port: int = 1883,
             n_frames += 1
 
             # track.last_update 用数据集时间轴（frame_ts；契约 §2a），
-            # 保证大屏/评测可反推帧索引。
-            last_update_iso = frame_ts
+            # 保证大屏/评测可反推帧索引。v0.2 修复：用航迹自身的
+            # last_update（最后一次量测时刻，多源下逐航迹独立），不再
+            # 统一打当前消息的 frame_ts——否则 coasting 航迹的静默期
+            # 被发布时刻掩盖，遮挡/丢源语义失真。
             tracks = fusion.feed_detect(msg)
 
             # RF 触发上下文刷新（v1.1 §3a triggers；alert 判据用）
@@ -203,11 +211,19 @@ async def run(host: str = "127.0.0.1", port: int = 1883,
                                   "ts": ts, "data": payload}, replay_lag_ms)
                 last_levels[t.track_id] = level
 
-            # 2Hz 聚合发布 track
-            if wall_now - last_publish >= 1.0 / TRACK_HZ:
-                last_publish = wall_now
+            # 2Hz 聚合发布 track。契约 §1 的 2Hz 指数据集时间轴节拍；
+            # v0.2 修复：此前用墙钟门控，回放提速 speed>1 时输出分辨率
+            # 随 speed 退化（4x 回放 → 0.5Hz 数据集时间），评测对系统
+            # 真实输出能力欠采样。实机 speed=1 时两口径等价。
+            if (last_publish_epoch is None
+                    or msg_epoch - last_publish_epoch >= 1.0 / TRACK_HZ):
+                last_publish_epoch = msg_epoch
                 ts = _now_iso()
-                payloads = [_track_payload(t, last_update_iso) for t in tracks]
+                payloads = [
+                    _track_payload(
+                        t, _ts_iso_utc(t.last_update)
+                        if t.last_update is not None else ts)
+                    for t in tracks]
                 bus.publish_track(payloads, ts)
                 for p in payloads:
                     await ingest({"schema": "sf.v1", "type": "track",

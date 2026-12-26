@@ -21,8 +21,14 @@ FRAME_CENTER = (960.0, 540.0)  # 1920×1080 画面中心（fusion.md §9）
 
 def local_to_site(p: tuple[float, float], ext: dict[str, float],
                   center: tuple[float, float] = FRAME_CENTER) -> tuple[float, float]:
-    """local → site：p_s = R(−θ)·(p_l − c − [dx, dy]) + c。"""
-    a = math.radians(-ext["rot_deg"])
+    """local → site：p_s = R(−θ)·(p_l − c − [dx, dy]) + c。
+
+    R(−θ) 为 sim.msim site_to_local 旋转 R(θ) 的逆。v0.2 修复：此前角度
+    取了 −rot_deg 且套用 (c·dx − s·dy) 公式，实际与 site_to_local 同向
+    （往返 = R(2θ)，radar 8° → ~130px、acoustic 12° → ~220px 偏差，
+    量测落关联门外 → 航迹碎片化）。契约测试现直测 cloud 侧函数。
+    """
+    a = math.radians(ext["rot_deg"])
     c, s = math.cos(a), math.sin(a)
     cx, cy = center
     dx, dy = p[0] - cx - ext["dx"], p[1] - cy - ext["dy"]

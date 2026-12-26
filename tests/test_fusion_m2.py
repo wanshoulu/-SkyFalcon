@@ -15,9 +15,10 @@ import pytest
 
 from cloud.fusion.engine import FusionEngine, _meas_r
 from cloud.fusion.extrinsics import SENSOR_EXTRINSICS as CLOUD_EXT
+from cloud.fusion.extrinsics import local_to_site as cloud_local_to_site
 from cloud.fusion.geo import pixel_to_geo
 from sim.msim import SENSOR_EXTRINSICS as SIM_EXT
-from sim.msim import local_to_site, site_to_local
+from sim.msim import site_to_local
 from sim.render import EPOCH_START_S, iso_utc
 from tools.check_contracts import ContractError, validate
 
@@ -57,11 +58,16 @@ def test_extrinsics_tables_match() -> None:
 
 @pytest.mark.parametrize("sensor_id", ["radar-01", "acoustic-01"])
 def test_cloud_site_transform_inverse_of_sim(sensor_id: str) -> None:
-    """cloud.extrinsics.local_to_site 是 sim.site_to_local 的逆。"""
+    """cloud.extrinsics.local_to_site 是 sim.site_to_local 的逆。
+
+    v0.2 教训：此前本测试误从 sim.msim 导入 local_to_site（sim 自身互逆
+    正确），跑在链路里的 cloud 副本从未被覆盖——旋转同向 bug 漏网，导致
+    e2e 多源航迹碎片化。现在直测 cloud 侧函数。
+    """
     ext = SIM_EXT[sensor_id]
     for p in [(100.0, 200.0), (1186.0, 1.0), (500.0, 700.0)]:
         q = site_to_local(p, ext)
-        back = local_to_site(q, ext)
+        back = cloud_local_to_site(q, ext)
         assert back[0] == pytest.approx(p[0], abs=1e-9)
         assert back[1] == pytest.approx(p[1], abs=1e-9)
 
