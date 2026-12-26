@@ -1,0 +1,24 @@
+# 隼脑（edge）：回放 → BlobDetector → IoUTracker → MQTT 发布。
+# 依赖 sim/ 提供首次启动自渲染场景（prerender），无需挂载数据卷。
+FROM python:3.11-slim
+
+WORKDIR /app
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONIOENCODING=utf-8 \
+    SF_DATA_PREFIX=data/scenario_easy \
+    SF_BROKER_HOST=127.0.0.1 \
+    SF_BROKER_PORT=1883 \
+    SF_REPLAY_SPEED=1.0
+
+COPY requirements-m1.txt .
+# 构建机网络对 pypi.org 直连超时（实测），固定走镜像源；
+# timeout/retries 提高容忍镜像抖动。
+RUN pip install --no-cache-dir -i https://mirrors.aliyun.com/pypi/simple/ \
+        --timeout 60 --retries 5 -r requirements-m1.txt
+
+COPY edge/ edge/
+COPY sim/ sim/
+
+# 首次启动：数据缺则 prerender（easy 预设 60s@25fps），随后进 edge 回放。
+# exec 保证 PID1 信号直达 python（docker stop 语义正确）。
+CMD ["sh", "-c", "test -f \"${SF_DATA_PREFIX}_meta.json\" || python -X utf8 -m sim.prerender --preset easy; exec python -X utf8 -m edge.main"]

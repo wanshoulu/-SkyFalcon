@@ -1,0 +1,14 @@
+# M1 运行时依赖（AGENTS.md §4 依赖理由制，pyproject.toml §依赖注释对应）
+# 版本与 .venv64 实测锁定一致；升级需全量回归 tests/（18 项含 e2e）。
+#
+# paho-mqtt  (EPL/EDL 双许可) — MQTT 客户端，端云消息骨干（ADR-001）
+# fastapi    (MIT)            — 大屏 API（ADR-005）
+# uvicorn    (BSD)            — 大屏 HTTP 服务（ADR-005）
+# numpy      (BSD)            — 帧/检测数值计算（edge BlobDetector、sim 渲染）
+#
+# 注：融合滤波器为显式内联实现（cloud/fusion/engine.py，与 Stone Soup
+# GaussianState+ConstantVelocity 对齐），无 stonesoup 运行时依赖。
+paho-mqtt==2.2.0
+fastapi==0.168.4
+uvicorn==0.58.0
+numpy==2.4.6

@@ -1,8 +1,63 @@
-# M0 占位：M1 落正式服务定义（见 deploy/README.md）。
-# 设计基线：
-#   emqx:        emqx/emqx:5.x, ports 1883/8083/18083
-#   edge-node:   build ../edge (context repo root), env REPLAY_SPEED=1.0
-#   cloud-fusion: build ../cloud, depends_on emqx
-#   skyboard:    build ../cloud/board, ports 3000:3000, depends_on emqx
-# 网络：一个 bridge 网络；全部服务通过服务名寻址 broker。
-# 验收口径：docs/03-roadmap/milestones.md M1 节。
+services:
+  emqx:
+    # EMQX 5.x：MQTT 5.0 broker（契约 §1 指定）。
+    # M1 联调实际用 amqtt（Python，无 Docker 依赖）；compose 版用 EMQX
+    # 对齐生产契约（QoS1/共享订阅/会话保持）。
+    image: emqx/emqx:5.8
+    container_name: sf-emqx
+    ports:
+      - "1883:1883"     # MQTT
+      - "18083:18083"   # 管理控制台（admin/public）
+    # EMQX 5.x：未配置认证链即默认接受匿名连接（POC 口径，见 ADR-001）。
+    healthcheck:
+      test: ["CMD", "emqx", "ctl", "status"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - sf-net
+
+  edge-node:
+    # 隼脑：传感器回放（M1 无真实相机）→ 检测 → MQTT 发布。
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.edge
+    container_name: sf-edge
+    environment:
+      SF_BROKER_HOST: emqx
+      SF_BROKER_PORT: "1883"
+      # 0.5x：BlobDetector ~56ms/帧（开发机实测）> 40ms 实时预算，
+      # 0.5x 回放稳态 lag P95 ≈ 58ms（实测）。换更强硬件可上调。
+      SF_REPLAY_SPEED: "0.5"
+      SF_SCENARIO_SEED: "42"
+    depends_on:
+      emqx:
+        condition: service_healthy
+    networks:
+      - sf-net
+    restart: unless-stopped
+
+  cloud-fusion:
+    # 云巢：MQTT 消费 → Stone Soup 融合 → track/alert 发布。
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.cloud
+    container_name: sf-cloud
+    environment:
+      SF_BROKER_HOST: emqx
+      SF_BROKER_PORT: "1883"
+      SF_BOARD_PORT: "8000"
+      # 必须与 edge 的 SF_REPLAY_SPEED 一致（lag 时间轴映射口径）。
+      SF_REPLAY_SPEED: "0.5"
+    ports:
+      - "8000:8000"     # 大屏 API + 静态页
+    depends_on:
+      emqx:
+        condition: service_healthy
+    networks:
+      - sf-net
+    restart: unless-stopped
+
+networks:
+  sf-net:
+    driver: bridge
