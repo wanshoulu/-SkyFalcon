@@ -1,0 +1,8 @@
+# M0 占位：M1 落正式服务定义（见 deploy/README.md）。
+# 设计基线：
+#   emqx:        emqx/emqx:5.x, ports 1883/8083/18083
+#   edge-node:   build ../edge (context repo root), env REPLAY_SPEED=1.0
+#   cloud-fusion: build ../cloud, depends_on emqx
+#   skyboard:    build ../cloud/board, ports 3000:3000, depends_on emqx
+# 网络：一个 bridge 网络；全部服务通过服务名寻址 broker。
+# 验收口径：docs/03-roadmap/milestones.md M1 节。

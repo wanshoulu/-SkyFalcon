@@ -1,0 +1,24 @@
+[project]
+name = "skyfalcon"
+version = "0.1.0"
+description = "SkyFalcon 天隼 —— 端云协同的反无人机 AI 系统研究/开发平台（感知做实，反制只留接口）"
+requires-python = ">=3.11"
+# M0：零第三方依赖（骨架 + 契约校验纯标准库）。
+# M1 运行时依赖（AGENTS.md §4 依赖理由制）：
+#   paho-mqtt    (EPL/EDL 双许可) — MQTT 客户端，端云消息骨干 ADR-001
+#   stonesoup    (MIT)            — 融合跟踪 ADR-004
+#   fastapi/uvicorn (MIT/BSD)     — 大屏服务 ADR-005
+#   numpy        (BSD)            — 帧/检测数值计算
+# 装法：pip install -r requirements-m1.txt（M1 提交时一并落地）
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+include = ["edge/**/*.py", "cloud/**/*.py", "sim/**/*.py", "tools/**/*.py", "tests/**/*.py"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "N", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["e2e: M1 端到端验收（需 compose 链路已起）"]

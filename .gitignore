@@ -1,0 +1,34 @@
+# SkyFalcon .gitignore
+
+# 数据集（AGENTS.md §6：帧数据永不进仓库）
+data/
+datasets/
+
+# 评测产物（大 JSON，落 reports/ 但不入库）
+reports/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# 环境与密钥（.env.example 只放占位符）
+.env
+*.key
+*.pem
+*.crt
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_/
+Thumbs.db
+
+# 本地实验
+*.log
+tmp/
