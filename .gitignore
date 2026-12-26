@@ -32,3 +32,4 @@ Thumbs.db
 # 本地实验
 *.log
 tmp/
+.wheels/
