@@ -29,11 +29,15 @@ from cloud.threat.assess import (
     ThreatLevel,
 )
 
-# M1 场地约定（threat-assessment.md §2）：核心区 = 画面中心
-CORE_POINTS = [(320.0, 240.0)]
+# 场地约定（threat-assessment.md §2 + fusion.md §10 标定）：
+# 核心区 = 画面中心（sim 1920×1080）；M1 的 (320,240)/400 是 640×480 时代
+# 残留 —— M2 修正为真实几何（目标穿越中心时可触发 critical）。
+CORE_POINTS = [(960.0, 540.0)]
+VIEW_RADIUS = 1100.0    # 1920×1080 半对角线 √(960²+540²) ≈ 1101
 
 TRACK_HZ = 2.0        # 融合航迹发布节拍（契约 §1）
 HEARTBEAT_S = 1.0     # 心跳周期
+RF_ALERT_WINDOW_S = 2.0  # alert 判 rf-emission 的触发新鲜度窗（数据集秒）
 
 
 def _now_iso() -> str:
@@ -52,7 +56,9 @@ SESSION_RESET_S = 5.0
 
 
 def _track_payload(t: FusedTrack, last_update_iso: str) -> dict[str, Any]:
-    """FusedTrack → 契约 §4 data payload。"""
+    """FusedTrack → 契约 §4 data payload（v1.1 §4a：可选 geo）。"""
+    from cloud.fusion.geo import pixel_to_geo
+
     return {
         "track_id": t.track_id,
         "state": {"x": round(t.x, 3), "y": round(t.y, 3),
@@ -61,10 +67,12 @@ def _track_payload(t: FusedTrack, last_update_iso: str) -> dict[str, Any]:
         "last_update": last_update_iso,
         "sensor_ids": sorted(t.sensor_ids),
         "quality": round(t.quality, 3),
+        "geo": pixel_to_geo(t.x, t.y),
     }
 
 
-def _alert_payload(tid: str, level: ThreatLevel, detail: str) -> dict[str, Any]:
+def _alert_payload(tid: str, level: ThreatLevel, detail: str,
+                   reason: str = "intrusion-geofence") -> dict[str, Any]:
     """契约 §5 data payload。合规红线：advice 只文本、payload 恒 null。"""
     advice = ADVICE_TEMPLATES[level]
     assert not any(kw in advice for kw in FORBIDDEN_ADVICE_KEYWORDS)
@@ -72,11 +80,23 @@ def _alert_payload(tid: str, level: ThreatLevel, detail: str) -> dict[str, Any]:
         "alert_id": "",  # 调用方补
         "track_id": tid,
         "level": level.value,
-        "reason": "intrusion-geofence",
+        "reason": reason,
         "reason_detail": detail,
         "advice": advice,
         "advice_payload": None,
     }
+
+
+def _rf_reason(rf_ctx: dict[str, Any] | None, msg_epoch: float) -> tuple[str, str]:
+    """RF 触发新鲜（≤RF_ALERT_WINDOW_S）→ reason "rf-emission"（契约 §5）。
+
+    返回 (reason, 追加 detail 片段)；无新鲜 RF 证据时 ("intrusion-geofence", "")。
+    """
+    if rf_ctx and abs(msg_epoch - rf_ctx["epoch"]) <= RF_ALERT_WINDOW_S:
+        detail = (f"; RF 触发 {rf_ctx['band']} {rf_ctx['freq_mhz']:.0f}MHz "
+                  f"{rf_ctx['power_dbm']:.0f}dBm")
+        return "rf-emission", detail
+    return "intrusion-geofence", ""
 
 
 async def run(host: str = "127.0.0.1", port: int = 1883,
@@ -110,6 +130,7 @@ async def run(host: str = "127.0.0.1", port: int = 1883,
     replay_epoch_start: float | None = None  # 数据集时间轴 → 墙钟映射
     last_msg_epoch: float | None = None
     session_no = 1
+    rf_ctx: dict[str, Any] | None = None  # 最近 RF 触发上下文（alert 判据）
 
     try:
         while True:
@@ -159,6 +180,10 @@ async def run(host: str = "127.0.0.1", port: int = 1883,
             last_update_iso = frame_ts
             tracks = fusion.feed_detect(msg)
 
+            # RF 触发上下文刷新（v1.1 §3a triggers；alert 判据用）
+            for trig in msg["data"].get("triggers", []):
+                rf_ctx = {"epoch": msg_epoch, **trig}
+
             # 航迹级威胁评估 → 级别变化发 alert
             for t in tracks:
                 level = assessor.assess(t)
@@ -166,9 +191,11 @@ async def run(host: str = "127.0.0.1", port: int = 1883,
                 if prev is not None and level != prev and level.value != "low":
                     alert_seq += 1
                     speed = (t.vx ** 2 + t.vy ** 2) ** 0.5
+                    reason, rf_extra = _rf_reason(rf_ctx, msg_epoch)
                     detail = (f"级别 {prev.value}→{level.value}, "
-                              f"速度 {speed:.0f}px/s, hits {t.hits}")
-                    payload = _alert_payload(t.track_id, level, detail)
+                              f"速度 {speed:.0f}px/s, hits {t.hits}"
+                              f"{rf_extra}")
+                    payload = _alert_payload(t.track_id, level, detail, reason)
                     payload["alert_id"] = f"A{_now_iso()[:10].replace('-', '')}-{alert_seq:04d}"
                     ts = _now_iso()
                     bus.publish_alert(payload, ts)
@@ -204,10 +231,6 @@ def main() -> None:
     site = os.environ.get("SF_SITE", "testbed")
     board_port = int(os.environ.get("SF_BOARD_PORT", "8300"))
     asyncio.run(run(host, port, site, board_port))
-
-
-if __name__ == "__main__":
-    main()
 
 
 if __name__ == "__main__":

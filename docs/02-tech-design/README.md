@@ -7,6 +7,7 @@
 |---|---|---|---|
 | [edge-pipeline.md](edge-pipeline.md) | 隼脑：回放→检测→跟踪→发布 | M1 | v0.1 |
 | [fusion.md](fusion.md) | 云巢：Stone Soup 融合跟踪 | M1 | v0.1 |
+| [msim.md](msim.md) | 仿真：雷达/声学/RF 多源传感器模型与 EO 遮挡 | M2 | v0.1 |
 | [threat-assessment.md](threat-assessment.md) | 云巢：威胁分级规则 v1 | M1 | v0.1 |
 | [board.md](board.md) | 大屏：FastAPI+WS+Canvas | M1 | v0.1 |
 | [data-lake.md](data-lake.md) | 数据湖与回放库 | M2+ | 占位 |

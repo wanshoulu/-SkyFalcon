@@ -1,6 +1,11 @@
 """Stone Soup 融合引擎。设计：docs/02-tech-design/fusion.md；选型：ADR-004。
 
 M1 实现：Kalman(匀速) + 最近邻关联（马氏门限 χ²(2)0.99=9.21）+ OOSM 丢弃。
+M2（v0.2，fusion.md §8）：
+- 逐传感器 OOSM：ts 落后于该传感器上一条才丢（声学滞后量测不误伤）；
+- 逐量测 R：point+meas_cov 用传感器协方差；EO bbox 按面积驱动 σ=1+40/√area；
+- local→site：radar/acoustic 点迹经外参还原到 site 系再关联（extrinsics.py）；
+- 滞后量测 dt<0 钳位 0（§8.1：解析上界 v·0.2s ≈ 8px << σ_acoustic 45px）。
 stonesoup 组件在本文件内组装（GaussianState + ConstantVelocity 转移模型）。
 """
 
@@ -8,6 +13,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
+
+from cloud.fusion.extrinsics import to_site
 
 
 @dataclass
@@ -36,19 +43,37 @@ def _parse_ts(ts: str) -> datetime:
     return datetime.fromisoformat(ts.replace("Z", "+00:00"))
 
 
+# EO bbox 面积驱动 σ（fusion.md §8.2）：σ = 1 + 40/√area px。
+# 典型值：20×20 blob → σ=3（与 M1 固定 R=9 一致）；10×10 → σ=5；40×40 → σ=2。
+_EO_SIGMA_BASE = 1.0
+_EO_SIGMA_AREA_TERM = 40.0
+
+
+def _meas_r(det: dict) -> tuple[float, float]:
+    """逐量测 R（px² 对角）：meas_cov（point 量测）优先，EO bbox 面积驱动。"""
+    cov = det.get("meas_cov")
+    if isinstance(cov, (list, tuple)) and len(cov) == 2:
+        cxx, cyy = float(cov[0]), float(cov[1])
+        if cxx > 0 and cyy > 0:
+            return (cxx, cyy)
+    w, h = float(det["bbox"][2]), float(det["bbox"][3])
+    area = max(w * h, 1e-6)
+    sigma = _EO_SIGMA_BASE + _EO_SIGMA_AREA_TERM / area ** 0.5
+    return (sigma * sigma, sigma * sigma)
+
+
 def _ts_iso(ts: datetime) -> str:
     return ts.strftime("%Y-%m-%dT%H:%M:%S.") + f"{ts.microsecond // 1000:03d}Z"
 
 
 class _Kalman:
-    """[x,vx,y,vy] 匀速模型的简化 Kalman（M1 单传感器场景）。
+    """[x,vx,y,vy] 匀速模型的简化 Kalman（M1 单源起步，M2 多源共用）。
 
     与 stonesoup GaussianState 对齐的状态容器；转移/更新矩阵显式内联
-    （4×4，量测 H 取位置分量）。
+    （4×4，量测 H 取位置分量）。R 逐量测传入（M2 §8.2），无类级常量。
     """
 
     Q_PER_S = 15.0   # 过程噪声（px/s² 等效白噪声）
-    R = 9.0          # 量测噪声方差（3px 标准差）
 
     def __init__(self, x: float, y: float, ts: datetime) -> None:
         import numpy as np
@@ -90,19 +115,25 @@ class _Kalman:
         self.cov = (self.cov + self.cov.T) / 2.0
         self.ts = ts
 
-    def update(self, zx: float, zy: float) -> float:
-        """位置量测更新 → 返回新息马氏距离（关联门限用）。"""
+    def update(self, zx: float, zy: float,
+               r_diag: tuple[float, float] = (9.0, 9.0)) -> float:
+        """位置量测更新 → 返回新息马氏距离（关联门限用）。
+
+        r_diag = (σx², σy²)：逐量测 R（fusion.md §8.2）。
+        """
         np = self.np
         meas = np.array([[1.0, 0, 0, 0], [0, 0, 1.0, 0]])  # 量测矩阵（记 H）
         z = np.array([[zx], [zy]])
-        innov_cov = meas @ self.cov @ meas.T + self.R * np.eye(2)  # 记 S
+        r_mat = np.diag(list(r_diag))
+        innov_cov = meas @ self.cov @ meas.T + r_mat  # 记 S
         gain = self.cov @ meas.T @ np.linalg.inv(innov_cov)  # 卡尔曼增益（记 K）
         innov = z - meas @ self.state
         self.state = self.state + gain @ innov
         self.cov = (np.eye(4) - gain @ meas) @ self.cov
         return float((innov.T @ np.linalg.inv(innov_cov) @ innov)[0, 0])
 
-    def distance(self, zx: float, zy: float, ts: datetime) -> float:
+    def distance(self, zx: float, zy: float, ts: datetime,
+                 r_diag: tuple[float, float] = (9.0, 9.0)) -> float:
         """预测到 ts 后与新量测的马氏距离（关联用，不改状态）。"""
         import copy
         ghost = copy.copy(self)
@@ -110,13 +141,14 @@ class _Kalman:
         ghost.cov = self.cov.copy()
         ghost.ts = self.ts
         ghost.predict(ts)
-        return ghost.update(zx, zy)
+        return ghost.update(zx, zy, r_diag)
 
 
 class FusionEngine:
-    """Kalman(匀速) + 最近邻关联（马氏门限 χ²(2)0.99）+ OOSM 丢弃。
+    """Kalman(匀速) + 最近邻关联（马氏门限 χ²(2)0.99）+ 逐传感器 OOSM。
 
     参数（fusion.md §5）：assoc_gate=9.21 / confirm_hits=3 / delete_after_s=1.5。
+    M2（v0.2，fusion.md §8）：逐传感器 OOSM + 逐量测 R + local→site。
     """
 
     def __init__(self, publish_hz: float = 2.0, assoc_gate: float = 9.21,
@@ -129,41 +161,50 @@ class FusionEngine:
         self._tracks: dict[str, _Kalman] = {}
         self._meta: dict[str, FusedTrack] = {}
         self._coast: dict[str, int] = {}
-        self._last_ts: datetime | None = None
+        self._last_ts: dict[str, datetime] = {}  # 逐传感器 OOSM 基准（§8.1）
 
     def reset_time(self) -> None:
         """新回放会话：清时间基准。
 
         旧航迹按 delete_after_s 自然 coast 出清；新会话目标起新 track_id。
         """
-        self._last_ts = None
+        self._last_ts = {}
 
     def feed_detect(self, msg: dict) -> list[FusedTrack]:
         """输入一条 detect 消息 → 输出当前 active 航迹。
 
         时间轴：优先 data.frame_ts（数据集时间轴，契约 §2a 回放口径）；
-        缺省回退 envelope ts。
+        缺省回退 envelope ts。坐标系：data.frame=="local" 的点迹经外参
+        还原到 site 系再关联（fusion.md §9）；滞后量测 dt<0 钳位 0。
         """
         ts_raw = msg["data"].get("frame_ts") or msg["ts"]
         ts = _parse_ts(ts_raw)
-        # OOSM 丢弃（契约 §2：乱序后到直接丢弃，以预测推演）
-        if self._last_ts is not None and ts < self._last_ts:
-            return self.active_tracks()
-        self._last_ts = ts
         sensor_id = msg["source"]
-        for det in msg["data"]["detections"]:
+        # 逐传感器 OOSM（§8.1）：仅落后于「本传感器」上一条才丢——
+        # 声学滞后消息 ts 落后于全局时间轴，但按传感器自身序到达，正常融合。
+        prev = self._last_ts.get(sensor_id)
+        if prev is not None and ts < prev:
+            return self.active_tracks()
+        self._last_ts[sensor_id] = ts
+        data = msg["data"]
+        frame = data.get("frame", "site")
+        for det in data["detections"]:
             zx = det["bbox"][0] + det["bbox"][2] / 2.0
             zy = det["bbox"][1] + det["bbox"][3] / 2.0
+            # local → site（radar/acoustic 点迹；site 帧透传）
+            zx, zy = to_site((zx, zy), sensor_id, frame)
+            # 逐量测 R（§8.2）：meas_cov 优先；EO bbox 面积驱动
+            r_diag = _meas_r(det)
             # 最近邻（马氏距离最小）
             best_id, best_d = None, 1e9
             for tid, kf in self._tracks.items():
-                d = kf.distance(zx, zy, ts)
+                d = kf.distance(zx, zy, ts, r_diag)
                 if d < best_d:
                     best_id, best_d = tid, d
             if best_id is not None and best_d < self.assoc_gate:
                 kf = self._tracks[best_id]
-                kf.predict(ts)
-                kf.update(zx, zy)
+                kf.predict(ts)   # dt<0（滞后量测）钳位：predict no-op
+                kf.update(zx, zy, r_diag)
                 m = self._meta[best_id]
                 m.hits += 1
                 m.sensor_ids.add(sensor_id)

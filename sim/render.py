@@ -76,6 +76,8 @@ class Scenario:
 
     帧内容：高斯噪声背景（100±σ）+ 目标高斯亮斑（幅度 200）+ 椒盐杂波。
     真值旁路：[(x, y), ...] 每帧，仅评测用，不进 MQTT 消息。
+    遮挡窗（params.occlusions，M2）：EO 视线被遮——帧上不画亮斑，真值仍连续
+    （物理位置保留，雷达/声学模型继续可用；与 blink 的目标消失语义区分，msim.md §3）。
     """
 
     def __init__(self, params: ScenarioParams | None = None) -> None:
@@ -101,16 +103,18 @@ class Scenario:
                 x, y = pos
                 if not (0 <= x < p.width and 0 <= y < p.height):
                     continue
+                truth.append((float(x), float(y)))
+                if any(t0 <= t < t1 for (t0, t1) in p.occlusions):
+                    continue  # 遮挡：物理位置进真值，亮斑不渲染（EO 盲）
                 sigma = max(1.5, tgt.size / 2.0)
                 # 局部窗口渲染（3σ 截断）：32 位进程内存友好的逐目标小数组
                 r = int(math.ceil(3 * sigma))
                 x0, x1 = max(0, int(x) - r), min(p.width, int(x) + r + 1)
                 y0, y1 = max(0, int(y) - r), min(p.height, int(y) + r + 1)
                 gx, gy = np.meshgrid(np.arange(x0, x1, dtype=np.float64),
-                                     np.arange(y0, y1, dtype=np.float64))
+                                      np.arange(y0, y1, dtype=np.float64))
                 blob = 200.0 * np.exp(-((gx - x) ** 2 + (gy - y) ** 2) / (2 * sigma ** 2))
                 frame[y0:y1, x0:x1] += blob.astype(np.float32)
-                truth.append((float(x), float(y)))
             # 椒盐杂波（假亮点，模拟误检源；率 = clutter_rate × 1000 像素/帧）
             n_clutter = int(rng.poisson(p.clutter_rate * 1000))
             if n_clutter:

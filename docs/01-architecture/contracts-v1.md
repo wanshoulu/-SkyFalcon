@@ -1,6 +1,7 @@
 # 消息契约 v1（MQTT Payload Schemas）
 
 > M1 唯一真理源。变更流程：本文档先行 → 代码跟进 → `tools/check_contracts.py` 契约测试补齐。
+> **v1.1（M2 增补，非破坏）**：detect 新增可选 `meas_type` / `frame` / `meas_cov` / `triggers`；`tracker_status` 枚举扩展 `"raw"`；track 新增可选 `geo`（WGS84）。字段缺省 = M1 语义不变，老消息零改动仍合法。
 > 所有时间戳一律 **UTC ISO-8601** 字符串（如 `2026-12-26T01:29:41.000Z`）。所有 ID 字符串化。坐标单位：像素（M1，图像坐标系）；M2 引入地理坐标（WGS84）。
 
 ## 1. 主题清单
@@ -12,7 +13,9 @@
 | `sf/{site}/cloud/alert` | 云→屏 | 1 | 事件驱动 | 威胁告警 |
 | `sf/{site}/cloud/heartbeat` | 云→屏 | 0 | 1 Hz | 云端心跳 |
 
-`{site}` = 站点代号（M1 固定 `testbed`）；`{sensor_id}` = 传感器实例号（M1 固定 `eo-ir-01`）。
+`{site}` = 站点代号（M1 固定 `testbed`）；`{sensor_id}` = 传感器实例号。命名约定（v1.1）：
+`eo-ir-xx`（光电）/ `radar-xx`（雷达点迹）/ `acoustic-xx`（声学）/ `rf-xx`（频谱侦测）。
+多传感器频率各自独立（时间异步由 ts 承载，融合侧做逐传感器 OOSM 判定，见 fusion.md §8）。
 
 ## 2. Envelope（所有消息外层）
 
@@ -71,6 +74,37 @@
 - `cls`：M1 固定 `"uav"`；M2 扩展 `"bird" | "uav" | "unknown"`（鸟机鉴别是野外鲁棒关键，列为 M2 扩展点）。
 - `tracker_status`：ByteTrack 级状态机（confirmed/tentative/coasting）。
 
+### 3a. v1.1 增补字段（全部可选，缺省即 M1 语义）
+
+```json
+{
+  "schema": "sf.v1", "type": "detect", "site": "testbed", "source": "radar-01",
+  "ts": "...", "seq": 501,
+  "data": {
+    "frame_id": 500, "frame_ts": "...",
+    "meas_type": "point", "frame": "local",
+    "detections": [
+      {"track_id": "R500", "bbox": [812.0, 331.0, 8.0, 8.0], "cls": "uav",
+       "conf": 0.86, "tracker_status": "raw", "meas_cov": [64.0, 64.0]}
+    ]
+  }
+}
+```
+
+- `meas_type`：`"bbox"`（默认，EO/IR 目标框）| `"point"`（点迹：雷达/声学）。
+  point 时 `bbox` 为量测不确定度足迹（以量测点为中心的 2σ 方框，仅供大屏可视化），
+  融合定权按 `meas_cov`。
+- `meas_cov`：每条 detection 可选 `[cxx, cyy]`（px²，量测协方差对角）。缺省时 EO 按
+  bbox 面积驱动（fusion.md §3.1：`σ = 1 + 40/√area`）。
+- `frame`：`"site"`（默认，已对齐站点公共坐标系）| `"local"`（传感器本地系，云端按
+  传感器注册表做逆变换到 site 系，见 fusion.md §9）。
+- `triggers`：RF 频谱事件列表（仅 `rf-xx` 源使用，此时 `detections` 可为空）：
+  `[{"freq_mhz": 2442.5, "power_dbm": 18.6, "band": "ism-2g4"}]`。
+  `freq_mhz` ∈ [900, 6000]，`power_dbm` ∈ [-20, 40]，`band` ∈ {"ism-2g4", "ism-5g8"}。
+  触发不携带位置（频谱无测向，M2 口径），只做时空关联告警线索。
+- `tracker_status` 扩展枚举 `"raw"`：未过滤的原始点迹（雷达/声学无边缘跟踪器状态机）。
+  融合不依赖该字段做滤波决策（点迹与确认航迹同为量测）。
+
 ## 4. track 消息（云→屏）
 
 ```json
@@ -98,6 +132,15 @@
 - `quality`：航迹质量 0–1（基于更新次数/新息范数启发式）。
 - 浮点序列化：state/cov 值四舍五入到 3 位小数（体积与可读性平衡）。
 
+### 4a. v1.1 增补字段（可选）
+
+```json
+"geo": {"lat": 39.9031, "lon": 116.4080, "alt_m": 50.0}
+```
+
+- `geo`：WGS84 经纬度 + 海拔（米），由站点标定（像素→米→ENU→WGS84，fusion.md §10）
+  从 site 系换算；标定缺失时可缺省。M2 里程：像素→WGS84 对齐口径落地。
+
 ## 5. alert 消息（云→屏）
 
 ```json
@@ -122,6 +165,7 @@
 
 - `level`：威胁四级（low/medium/high/critical），规则 v1 基于运动学+场地（详见 `docs/02-tech-design/threat-assessment.md`）。
 - `advice`：建议文本，**永不包含执行指令**（无干扰频率、无打击坐标下发）；`advice_payload` M1 恒 null，预留给授权机构的结构化建议（合规隔离点）。
+- `reason` v1.1 扩展取值：`"rf-emission"`（频谱事件与航迹时空关联，M2）。仍为自由文本字段，枚举约束不进校验器。
 
 ## 6. heartbeat 消息（云→屏）
 
@@ -131,9 +175,10 @@
 
 ## 7. 契约测试
 
-`tools/check_contracts.py`：对四种消息各造样例 → JSON Schema 校验 + 字段语义检查（ts 格式、seq 单调、bbox 合法、level 枚举、advice 无执行指令关键词）。校验器本身被 `tests/test_contracts.py` 覆盖。
+`tools/check_contracts.py`：对四种消息各造样例 → JSON Schema 校验 + 字段语义检查（ts 格式、seq 单调、bbox 合法、level 枚举、advice 无执行指令关键词、v1.1 增补字段类型与取值域）。校验器本身被 `tests/test_contracts.py` 覆盖（含 v1.0 老消息向后兼容用例）。
 
 ## 8. 演进
 
+- v1.1（M2）：detect 增补 `meas_type` / `frame` / `meas_cov` / `triggers`（§3a）、`tracker_status` 扩展 `"raw"`、track 增补 `geo`（§4a）、`reason` 扩展 `"rf-emission"`。全部非破坏。
 - v1.x：字段新增（非破坏）。
 - v2：破坏性变更（坐标系切 WGS84、cls 扩展）。

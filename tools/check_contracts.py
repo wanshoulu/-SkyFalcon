@@ -20,8 +20,15 @@ from pathlib import Path
 SCHEMA_VERSION = "sf.v1"
 TYPES = ("detect", "track", "alert", "heartbeat")
 LEVELS = ("low", "medium", "high", "critical")
-TRACKER_STATUSES = ("confirmed", "tentative", "coasting")
+TRACKER_STATUSES = ("confirmed", "tentative", "coasting", "raw")
 CLS_M1 = ("uav",)
+
+# v1.1 增补（contracts-v1 §3a/§4a）：全部可选，缺省即 M1 语义
+MEAS_TYPES = ("bbox", "point")
+FRAMES = ("site", "local")
+RF_BANDS = ("ism-2g4", "ism-5g8")
+RF_FREQ_MHZ = (900.0, 6000.0)
+RF_POWER_DBM = (-20.0, 40.0)
 
 TS_PATTERN = re.compile(
     r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$"
@@ -96,6 +103,24 @@ def check_detect(msg: dict) -> None:
     _require(data, "frame_ts", (str,), where)
     _require(data, "detections", (list,), where)
     _check_ts(data["frame_ts"], where)
+    # v1.1 可选字段（缺省 = bbox / site，M1 语义）
+    if "meas_type" in data:
+        _check_enum(data["meas_type"], MEAS_TYPES, where, "meas_type")
+    if "frame" in data:
+        _check_enum(data["frame"], FRAMES, where, "frame")
+    if "triggers" in data:
+        if not isinstance(data["triggers"], list):
+            raise ContractError(f"{where}: triggers must be a list")
+        for i, tr in enumerate(data["triggers"]):
+            w = f"detect.triggers[{i}]"
+            _require(tr, "freq_mhz", (int, float), w)
+            _require(tr, "power_dbm", (int, float), w)
+            _require(tr, "band", (str,), w)
+            if not RF_FREQ_MHZ[0] <= tr["freq_mhz"] <= RF_FREQ_MHZ[1]:
+                raise ContractError(f"{w}: freq_mhz out of {RF_FREQ_MHZ}")
+            if not RF_POWER_DBM[0] <= tr["power_dbm"] <= RF_POWER_DBM[1]:
+                raise ContractError(f"{w}: power_dbm out of {RF_POWER_DBM}")
+            _check_enum(tr["band"], RF_BANDS, w, "band")
     for i, det in enumerate(data["detections"]):
         w = f"detect.detections[{i}]"
         _require(det, "track_id", (str,), w)
@@ -106,6 +131,12 @@ def check_detect(msg: dict) -> None:
         _check_bbox(det["bbox"], w)
         _check_enum(det["cls"], CLS_M1, w, "cls")
         _check_enum(det["tracker_status"], TRACKER_STATUSES, w, "tracker_status")
+        if "meas_cov" in det:
+            mc = det["meas_cov"]
+            if not isinstance(mc, list) or len(mc) != 2 or not all(
+                isinstance(v, (int, float)) and v > 0 for v in mc
+            ):
+                raise ContractError(f"{w}: meas_cov must be [cxx, cyy] > 0 (px^2)")
         if not 0.0 <= det["conf"] <= 1.0:
             raise ContractError(f"{w}: conf out of [0,1]")
 
@@ -132,6 +163,17 @@ def check_track(msg: dict) -> None:
         raise ContractError(f"{where}: sensor_ids must be strings")
     if not 0.0 <= data["quality"] <= 1.0:
         raise ContractError(f"{where}: quality out of [0,1]")
+    if "geo" in data:
+        geo = data["geo"]
+        if not isinstance(geo, dict):
+            raise ContractError(f"{where}: geo must be an object")
+        _require(geo, "lat", (int, float), f"{where}.geo")
+        _require(geo, "lon", (int, float), f"{where}.geo")
+        _require(geo, "alt_m", (int, float), f"{where}.geo")
+        if not -90.0 <= geo["lat"] <= 90.0:
+            raise ContractError(f"{where}.geo: lat out of [-90,90]")
+        if not -180.0 <= geo["lon"] <= 180.0:
+            raise ContractError(f"{where}.geo: lon out of [-180,180]")
 
 
 def check_alert(msg: dict) -> None:
@@ -227,12 +269,50 @@ SAMPLES: dict[str, dict] = {
     },
 }
 
+# v1.1 增补样例（M2 多源；缺省字段 = M1 语义，与上面 v1.0 样例互为兼容回归）
+SAMPLES_V11: dict[str, dict] = {
+    "detect_radar_point": {
+        "schema": "sf.v1", "type": "detect", "site": "testbed", "source": "radar-01",
+        "ts": TS, "seq": 501,
+        "data": {
+            "frame_id": 500, "frame_ts": TS,
+            "meas_type": "point", "frame": "local",
+            "detections": [
+                {"track_id": "R500", "bbox": [812.0, 331.0, 8.0, 8.0], "cls": "uav",
+                 "conf": 0.86, "tracker_status": "raw", "meas_cov": [64.0, 64.0]},
+            ],
+        },
+    },
+    "detect_rf_trigger": {
+        "schema": "sf.v1", "type": "detect", "site": "testbed", "source": "rf-01",
+        "ts": TS, "seq": 61,
+        "data": {
+            "frame_id": 60, "frame_ts": TS,
+            "detections": [],
+            "triggers": [{"freq_mhz": 2442.5, "power_dbm": 18.6, "band": "ism-2g4"}],
+        },
+    },
+    "track_geo": {
+        "schema": "sf.v1", "type": "track", "site": "testbed", "source": "fusion-01",
+        "ts": TS, "seq": 7103,
+        "data": {
+            "track_id": "T18",
+            "state": {"x": 812.5, "y": 331.2, "vx": -15.4, "vy": 35.2},
+            "covariance_diag": [8.1, 8.3, 2.2, 2.5],
+            "last_update": TS,
+            "sensor_ids": ["radar-01", "acoustic-01"],
+            "quality": 0.84,
+            "geo": {"lat": 39.9031, "lon": 116.4080, "alt_m": 50.0},
+        },
+    },
+}
+
 
 def main(argv: list[str]) -> int:
     """CLI：无参数校验内置样例；给路径则校验该 JSON 文件。"""
     if not argv:
         failed = 0
-        for name, sample in SAMPLES.items():
+        for name, sample in {**SAMPLES, **SAMPLES_V11}.items():
             try:
                 validate(sample)
                 print(f"[ok] {name} sample")

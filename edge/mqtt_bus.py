@@ -48,13 +48,17 @@ class Bus:
     # ---- detect（边→云，QoS1，每帧） ------------------------------------
 
     def publish_detect(self, frame_id: int, frame_ts: str,
-                       detections: list[dict[str, Any]]) -> None:
-        """发布一帧传感器级检测（契约 §3）。"""
-        env = self._envelope("detect", {
+                       detections: list[dict[str, Any]],
+                       extra: dict[str, Any] | None = None) -> None:
+        """发布一帧传感器级检测（契约 §3；v1.1 增补字段经 extra 合并进 data）。"""
+        data = {
             "frame_id": frame_id,
             "frame_ts": frame_ts,
             "detections": detections,
-        })
+        }
+        if extra:
+            data.update(extra)
+        env = self._envelope("detect", data)
         self._publish(f"sf/{self.site}/edge/{self.sensor_id}/detect", env, qos=1)
 
     # ---- 订阅（云→屏方向消息；本类作为边缘侧仍可订阅，用于联调） ------
