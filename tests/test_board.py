@@ -1,0 +1,149 @@
+"""大屏静态页与 SSE 流测试（不依赖 broker/cloud 进程）。"""
+
+import asyncio
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from cloud.board.server import build_stats, create_app
+
+
+def test_build_stats_empty() -> None:
+    assert build_stats([]) == {"p50": 0.0, "p95": 0.0, "p99": 0.0, "n": 0}
+
+
+def test_build_stats_pct() -> None:
+    s = build_stats([1.0] * 99 + [100.0])
+    assert s["n"] == 100
+    assert s["p50"] == 1.0
+    assert s["p95"] == 1.0   # ceil(0.95*100)-1=94 → 排序后索引 94 = 1.0
+    assert s["p99"] == 1.0   # ceil(0.99*100)-1=98 → 索引 98 = 1.0（100 是索引 99）
+    s2 = build_stats([1.0] * 99 + [100.0, 100.0])
+    assert s2["p99"] == 100.0  # ceil(0.99*101)-1=99 → 索引 99 = 100.0
+
+
+@pytest.fixture()
+def client():
+    app = create_app()
+    return TestClient(app)
+
+
+def _track_msg(tid: str = "T1") -> dict:
+    return {"type": "track", "data": {
+        "track_id": tid,
+        "state": {"x": 100.0, "y": 200.0, "vx": 3.0, "vy": 1.5},
+        "quality": 0.5, "last_update": "2026-01-01T00:00:01.000Z",
+        "hits": 5, "sensor_ids": ["eo-ir-01"]}}
+
+
+def _alert_msg() -> dict:
+    return {"type": "alert", "data": {
+        "level": "high", "track_id": "T1", "reason": "intrusion",
+        "ts": "2026-01-01T00:00:02.000Z"}}
+
+
+def test_static_board_page(client: TestClient) -> None:
+    r = client.get("/")
+    assert r.status_code == 200
+    assert "SkyFalcon" in r.text
+    assert "EventSource" in r.text  # SSE 客户端存在
+
+
+def test_situation_empty(client: TestClient) -> None:
+    r = client.get("/api/situation")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["tracks"] == []
+    assert body["alert_count"] == 0
+    assert body["lag"]["n"] == 0
+
+
+def test_ingest_updates_situation() -> None:
+    with TestClient(create_app()) as c2:
+        loop = asyncio.get_event_loop()
+        loop.run_until_complete(c2.app.state.ingest(_track_msg(), 12.0))
+        loop.run_until_complete(c2.app.state.ingest(_alert_msg(), 13.0))
+        sit = c2.get("/api/situation").json()
+        assert sit["tracks"][0]["track_id"] == "T1"
+        assert sit["alert_count"] == 1
+        assert sit["lag"]["n"] == 2
+        al = c2.get("/api/alerts").json()
+        assert al[0]["level"] == "high"
+
+
+def test_sse_stream_delivers_track_and_alert() -> None:
+    """SSE 流：真实 uvicorn 进程 + lifespan 注入 + urllib 读流。
+
+    ASGITransport/TestClient 在 Windows 上与 StreamingResponse 无限流
+    死锁（读端永不返回）；跨线程调 ingest 也不行（loop 归属 server
+    线程）。唯一可靠路径 = 创建时挂 lifespan 注入任务（m01670 验证）。
+    """
+    import asyncio
+    import socket
+    import threading
+    import time
+    import urllib.request
+    from contextlib import asynccontextmanager
+
+    import uvicorn
+
+    fired: list[bool] = []
+
+    def make_app():
+        app = create_app()
+
+        @asynccontextmanager
+        async def lifespan(_: object):
+            async def do() -> None:
+                await asyncio.sleep(0.3)
+                await app.state.ingest(_track_msg(), 12.0)
+                await app.state.ingest(_alert_msg(), 13.0)
+                fired.append(True)
+            asyncio.get_running_loop().create_task(do())
+            yield
+
+        app.router.lifespan_context = lifespan  # type: ignore[attr-defined]
+        return app
+
+    app = make_app()
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = int(s.getsockname()[1])
+    config = uvicorn.Config(app, host="127.0.0.1", port=port,
+                            log_level="warning")
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    for _ in range(50):
+        if server.started:
+            break
+        time.sleep(0.1)
+
+    try:
+        req = urllib.request.urlopen(
+            f"http://127.0.0.1:{port}/api/events", timeout=8)
+        t0 = time.monotonic()
+        got: dict[str, bool] = {}
+        while time.monotonic() - t0 < 6:
+            line = req.readline()
+            if not line:
+                break
+            s = line.decode(errors="replace").strip()
+            if s.startswith("data: "):
+                msg = json.loads(s[6:])
+                got[msg["type"]] = True
+                if len(got) >= 2:
+                    break
+        assert got.get("track"), f"SSE 缺 track: {got}"
+        assert got.get("alert"), f"SSE 缺 alert: {got}"
+        assert fired, "lifespan 注入任务未执行"
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)
+
+
+def test_health(client: TestClient) -> None:
+    r = client.get("/api/health")
+    assert r.status_code == 200
+    assert r.json()["status"] == "ok"
