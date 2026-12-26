@@ -28,15 +28,7 @@ class ScenarioParams:
 EASY = ScenarioParams()
 HARD = ScenarioParams(miss_rate=0.30, clutter_rate=0.02, turn_amplitude_deg=40.0)
 EXTREME = ScenarioParams(miss_rate=0.30, clutter_rate=0.02, turn_amplitude_deg=40.0,
-                         n_targets=2, duration_s=120.0)  # + 短暂消失（M1 实现）
+                         n_targets=2, duration_s=120.0)  # + 短暂消失（render.py blink）
 
-
-class Scenario:
-    """生成合成回放帧 + 真值旁路。M1 实现渲染（纯 numpy）。"""
-
-    def __init__(self, params: ScenarioParams = EASY) -> None:
-        self.params = params
-
-    def frames_with_truth(self):
-        """迭代 (帧, ts, frame_id, 真值列表[(x,y)])。M1 实现。"""
-        raise NotImplementedError("M1: render frames + truth sidecar")
+# 渲染器实现在 sim/render.py（numpy 合成帧 + 真值旁路）。
+# 本文件只保留参数与难度分档（单一职责）。

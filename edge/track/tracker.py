@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import StrEnum
+from enum import Enum
 
 
-class TrackStatus(StrEnum):
+class TrackStatus(str, Enum):  # noqa: UP042  (32 位 Python 3.10 无 StrEnum)
     """航迹状态机：tentative → confirmed → coasting → (deleted)。"""
 
     TENTATIVE = "tentative"
