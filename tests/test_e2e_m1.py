@@ -118,7 +118,7 @@ def test_e2e_m1_all(stack):
     # 固定 sleep 会漂移 → lag 假性增长）。t_target = t0 + fi/(fps*speed)。
     t0_wall = time.monotonic()
     replay_speed = 4.0
-    for frame, ts_iso, fi, truth in frames:
+    for _, ts_iso, fi, truth in frames:
         x, y = truth[0] if truth else (0.0, 0.0)
         dets = []
         if truth and rng.random() > params.miss_rate:
