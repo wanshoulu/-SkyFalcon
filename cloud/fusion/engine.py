@@ -132,8 +132,13 @@ class FusionEngine:
         self._last_ts: datetime | None = None
 
     def feed_detect(self, msg: dict) -> list[FusedTrack]:
-        """输入一条 detect 消息 → 输出当前 active 航迹。"""
-        ts = _parse_ts(msg["ts"])
+        """输入一条 detect 消息 → 输出当前 active 航迹。
+
+        时间轴：优先 data.frame_ts（数据集时间轴，契约 §2a 回放口径）；
+        缺省回退 envelope ts。
+        """
+        ts_raw = msg["data"].get("frame_ts") or msg["ts"]
+        ts = _parse_ts(ts_raw)
         # OOSM 丢弃（契约 §2：乱序后到直接丢弃，以预测推演）
         if self._last_ts is not None and ts < self._last_ts:
             return self.active_tracks()

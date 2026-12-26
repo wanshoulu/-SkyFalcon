@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import queue
 import time
 from datetime import datetime
@@ -116,18 +117,25 @@ async def run(host: str = "127.0.0.1", port: int = 1883,
             wall_now = time.monotonic()
             if msg["type"] != "detect":
                 continue
-            # 回放延迟口径：数据集 epoch → 墙钟映射（契约 §2a）
-            msg_epoch = _ts_to_epoch(msg["ts"])
+            # 回放延迟口径（契约 §2a）：
+            # detect 帧时间戳 frame_ts 反映数据集时间轴（真实物理时间），
+            # 回放加速因子 REPLAY_SPEED 下：
+            #   wall_of(ts) = wall_start + (ts - ts_start) / REPLAY_SPEED
+            # E2E lag = wall_now - wall_of(frame_ts)，恒 ≥ 0（真实延迟）。
+            frame_ts = msg["data"].get("frame_ts", msg["ts"])
+            msg_epoch = _ts_to_epoch(frame_ts)
             if replay_epoch_start is None:
                 replay_epoch_start = msg_epoch
                 wall_epoch_start = wall_now
-            replay_lag_ms = (msg_epoch - replay_epoch_start) * 1000.0 - \
-                (wall_now - wall_epoch_start) * 1000.0
-            # replay_lag_ms > 0: 消息时间轴超前墙钟（回放加速）；<0 落后
-            # 端到端延迟以大屏 ingest 时刻 - 消息墙钟映射为准
+            replay_speed = float(os.environ.get("SF_REPLAY_SPEED", "1.0"))
+            mapped_wall = wall_epoch_start + \
+                (msg_epoch - replay_epoch_start) / replay_speed
+            replay_lag_ms = (wall_now - mapped_wall) * 1000.0
             n_frames += 1
 
-            last_update_iso = msg["ts"]
+            # track.last_update 用数据集时间轴（frame_ts；契约 §2a），
+            # 保证大屏/评测可反推帧索引。
+            last_update_iso = frame_ts
             tracks = fusion.feed_detect(msg)
 
             # 航迹级威胁评估 → 级别变化发 alert
@@ -170,12 +178,15 @@ async def run(host: str = "127.0.0.1", port: int = 1883,
 
 
 def main() -> None:
-    import os
     host = os.environ.get("SF_BROKER_HOST", "127.0.0.1")
     port = int(os.environ.get("SF_BROKER_PORT", "1883"))
     site = os.environ.get("SF_SITE", "testbed")
     board_port = int(os.environ.get("SF_BOARD_PORT", "8300"))
     asyncio.run(run(host, port, site, board_port))
+
+
+if __name__ == "__main__":
+    main()
 
 
 if __name__ == "__main__":
