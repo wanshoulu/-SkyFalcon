@@ -131,6 +131,13 @@ class FusionEngine:
         self._coast: dict[str, int] = {}
         self._last_ts: datetime | None = None
 
+    def reset_time(self) -> None:
+        """新回放会话：清时间基准。
+
+        旧航迹按 delete_after_s 自然 coast 出清；新会话目标起新 track_id。
+        """
+        self._last_ts = None
+
     def feed_detect(self, msg: dict) -> list[FusedTrack]:
         """输入一条 detect 消息 → 输出当前 active 航迹。
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections import deque
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI
@@ -67,6 +68,13 @@ def create_app() -> FastAPI:
     app.state.ingest = ingest
     app.state.get_stats = lambda: build_stats(state["lag_samples"])
 
+    async def reset_lag() -> None:
+        """新回放会话：清 lag 样本（跨会话混合会污染 P95 口径）。"""
+        async with lock:
+            state["lag_samples"].clear()
+
+    app.state.reset_lag = reset_lag
+
     @app.get("/api/situation")
     async def situation() -> dict[str, Any]:
         async with lock:
@@ -105,6 +113,12 @@ def create_app() -> FastAPI:
     @app.get("/api/health")
     async def health() -> dict[str, str]:
         return {"status": "ok", "ts": _now_iso()}
+
+    # 静态大屏页（M1：单文件，无构建链）
+    from fastapi.staticfiles import StaticFiles  # noqa: PLC0415
+
+    static_dir = Path(__file__).parent / "static"
+    app.mount("/", StaticFiles(directory=static_dir, html=True), name="board")
 
     return app
 

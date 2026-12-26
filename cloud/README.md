@@ -25,4 +25,7 @@ eng.publish_tracks(bus) # 聚合发布（2Hz 节拍由调用方驱动）
 
 - OOSM（乱序后到）：直接丢弃 stale 消息，融合器以预测推演
   （契约 §2）。
+- 回放会话自愈：detect 时间戳大幅回跳（>5s，compose 下 edge 回放完
+  自动重启所致）→ 视为新会话，重置 lag 映射 epoch、融合器时间基准
+  与大屏 lag 样本（`cloud/main.py` `SESSION_RESET_S`）。
 - 本模块不感知反制（761 号令红线）。

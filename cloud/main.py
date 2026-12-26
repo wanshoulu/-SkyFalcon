@@ -46,6 +46,11 @@ def _ts_to_epoch(ts: str) -> float:
     return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
 
 
+# 回放会话回跳容差（数据集秒）。正常运行抖动为 ms 级；
+# edge 容器 restart 策略下回放完成后自动重启，时间戳跳回起点（>30s 回跳）。
+SESSION_RESET_S = 5.0
+
+
 def _track_payload(t: FusedTrack, last_update_iso: str) -> dict[str, Any]:
     """FusedTrack → 契约 §4 data payload。"""
     return {
@@ -103,6 +108,8 @@ async def run(host: str = "127.0.0.1", port: int = 1883,
     n_frames = 0
     frames_t0 = time.monotonic()
     replay_epoch_start: float | None = None  # 数据集时间轴 → 墙钟映射
+    last_msg_epoch: float | None = None
+    session_no = 1
 
     try:
         while True:
@@ -124,6 +131,20 @@ async def run(host: str = "127.0.0.1", port: int = 1883,
             # E2E lag = wall_now - wall_of(frame_ts)，恒 ≥ 0（真实延迟）。
             frame_ts = msg["data"].get("frame_ts", msg["ts"])
             msg_epoch = _ts_to_epoch(frame_ts)
+            # 会话检测：相对「上一帧」大幅回跳 = edge 回放重启 →
+            # 重置时间轴映射与融合时间基准，否则 lag 映射失真
+            # （旧 wall_epoch 钉死 → lag 爆炸）且融合 OOSM 丢弃。
+            if (replay_epoch_start is not None
+                    and last_msg_epoch is not None
+                    and msg_epoch < last_msg_epoch - SESSION_RESET_S):
+                session_no += 1
+                print(f"[cloud] replay session #{session_no}: "
+                      f"time jumped back, re-epoch")
+                replay_epoch_start = msg_epoch
+                wall_epoch_start = wall_now
+                fusion.reset_time()
+                await app.state.reset_lag()
+            last_msg_epoch = msg_epoch
             if replay_epoch_start is None:
                 replay_epoch_start = msg_epoch
                 wall_epoch_start = wall_now
