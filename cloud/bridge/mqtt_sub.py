@@ -2,8 +2,100 @@
 
 from __future__ import annotations
 
+import json
+import queue
+import threading
+from typing import Any
+
+import paho.mqtt.client as mqtt
+from paho.mqtt.client import CallbackAPIVersion
+
 # 契约常量（contracts-v1 §1）
 SUB_DETECT = "sf/{site}/edge/+/detect"
 PUB_TRACK = "sf/{site}/cloud/track"
 PUB_ALERT = "sf/{site}/cloud/alert"
 PUB_HEARTBEAT = "sf/{site}/cloud/heartbeat"
+
+
+class CloudBus:
+    """paho 同步客户端 + 回调线程 → 内部 queue 喂云端主循环。
+
+    publish_* 方法线程安全（paho 线程安全），供主循环调用。
+    """
+
+    def __init__(self, host: str = "127.0.0.1", port: int = 1883,
+                 site: str = "testbed") -> None:
+        self.site = site
+        self._seq = 0
+        self._lock = threading.Lock()
+        self.inbox: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=1000)
+        self._client = mqtt.Client(
+            callback_api_version=CallbackAPIVersion.VERSION2,
+            client_id=f"cloud-{site}")
+        self._client.on_message = self._on_message
+        self._client.on_connect = self._on_connect
+        self._host, self._port = host, port
+
+    # ---- 生命周期 -------------------------------------------------------
+
+    def start(self) -> None:
+        self._client.connect(self._host, self._port)
+        self._client.loop_start()
+
+    def stop(self) -> None:
+        self._client.loop_stop()
+        self._client.disconnect()
+
+    def _on_connect(self, client: mqtt.Client, userdata: Any,
+                    flags: Any, reason_code: Any, properties: Any = None) -> None:
+        topic = SUB_DETECT.format(site=self.site)
+        client.subscribe(topic, qos=1)
+        print(f"[cloud-bus] connected, subscribed {topic}")
+
+    def _on_message(self, client: mqtt.Client, userdata: Any,
+                    msg: mqtt.MQTTMessage) -> None:
+        try:
+            payload = json.loads(msg.payload.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return  # 非 JSON 直接丢（契约外消息）
+        try:
+            self.inbox.put_nowait(payload)
+        except queue.Full:
+            print("[cloud-bus] inbox full, dropping (consumer too slow)")
+
+    # ---- 发布（契约 envelope）-------------------------------------------
+
+    def _next_seq(self) -> int:
+        with self._lock:
+            self._seq += 1
+            return self._seq
+
+    def publish_track(self, track_payloads: list[dict[str, Any]],
+                      ts: str) -> None:
+        for payload in track_payloads:
+            envelope = {
+                "schema": "sf.v1", "type": "track", "site": self.site,
+                "source": "fusion-01", "ts": ts, "seq": self._next_seq(),
+                "data": payload,
+            }
+            self._publish(PUB_TRACK.format(site=self.site), envelope)
+
+    def publish_alert(self, alert_payload: dict[str, Any], ts: str) -> None:
+        envelope = {
+            "schema": "sf.v1", "type": "alert", "site": self.site,
+            "source": "fusion-01", "ts": ts, "seq": self._next_seq(),
+            "data": alert_payload,
+        }
+        self._publish(PUB_ALERT.format(site=self.site), envelope)
+
+    def publish_heartbeat(self, lag_ms: float, fps: float, ts: str) -> None:
+        envelope = {
+            "schema": "sf.v1", "type": "heartbeat", "site": self.site,
+            "source": "fusion-01", "ts": ts, "seq": self._next_seq(),
+            "data": {"lag_ms": round(lag_ms, 1), "fps": round(fps, 1)},
+        }
+        self._publish(PUB_HEARTBEAT.format(site=self.site), envelope)
+
+    def _publish(self, topic: str, envelope: dict[str, Any]) -> None:
+        self._client.publish(topic, json.dumps(envelope, ensure_ascii=False),
+                             qos=1)

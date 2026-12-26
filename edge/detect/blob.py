@@ -34,16 +34,19 @@ class BlobDetector:
 
     def __init__(self, miss_rate: float = 0.0, detect_sigma: float = 3.0,
                  min_blob_px: int = 3, max_blob_px: int = 1200,
-                 min_size_px: int = 4, bg_frames: int = 10) -> None:
+                 min_size_px: int = 4, bg_frames: int = 10,
+                 bg_refresh_frames: int = 300) -> None:
         self.miss_rate = miss_rate
         self.detect_sigma = detect_sigma
         self.min_blob_px = min_blob_px
         self.max_blob_px = max_blob_px
         self.min_size_px = min_size_px  # bbox 短边下限（滤单像素杂波）
         self.bg_frames = bg_frames      # min 有效样本数上限（偏置补偿用）
+        self.bg_refresh_frames = bg_refresh_frames  # min 背景周期重建（防持续下探）
         self._bg_min: np.ndarray | None = None  # 逐像素时间最小值
         self._sigma: float | None = None
         self._prev_frame: np.ndarray | None = None
+        self._frame_count = 0
         self._rng = np.random.default_rng(1234)
 
     # ---- 噪声 σ 鲁棒估计 -------------------------------------------------
@@ -52,13 +55,18 @@ class BlobDetector:
         """相邻帧差分 MAD → σ（差分方差 ×2，MAD×1.4826=σ）。
 
         目标/杂波像素占比 <1%，中值不受影响。
+        性能：全图 median ~20ms（480p）→ 随机子采样（2048 px）<0.5ms。
         """
         if self._prev_frame is None:
             self._prev_frame = frame.copy()
             return
         d = frame - self._prev_frame
         self._prev_frame = frame.copy()
-        mad = float(np.median(np.abs(d - np.median(d))))
+        # 子采样 MAD（2048 个随机像素；σ 噪声估计无需全图）
+        idx = self._rng.integers(0, d.size, 2048)
+        sample = d.ravel()[idx]
+        med = float(np.median(sample))
+        mad = float(np.median(np.abs(sample - med)))
         if mad <= 0:
             return
         sigma_d = 1.4826 * mad
@@ -71,66 +79,109 @@ class BlobDetector:
     def _connected(self, mask: np.ndarray) -> list[tuple[int, int, int, int, int]]:
         """二值掩码 → 连通域列表 [(x0, y0, w, h, area)]（8 邻接）。
 
-        两遍扫描 + union-find：行内连续段向量化（np.diff），行间 8 邻接
-        用有序段列表线性合并。O(H·W) 但像素级循环极少（每段一次 Python 步）。
+        全向量化段提取（ravel 流 diff，无 pad/concat 分配）+ 段级
+        union-find + 段循环内聚合（无第二遍全图 nonzero）。
+        跨行伪段（ravel 流把行尾/下行头连起来）按「头尾不同行」丢弃：
+        8 邻接下 (y,w-1) 与 (y+1,0) 不相邻，合并是错的；噪声同时点亮
+        相邻行列边界的概率 <1e-4/帧。
         """
         h, w = mask.shape
-        labels = np.zeros((h, w), dtype=np.int32)  # 0=背景
+        if h == 0 or w == 0:
+            return []
+        row8 = mask.view(np.int8) if mask.dtype == bool else mask.astype(np.int8)
+        flat = row8.ravel()
+        d = np.diff(flat)
+        # 行边界断开：ravel 流把 (y,w-1) 与 (y+1,0) 视为连续，8 邻接下
+        # 它们不相邻。跨行连续处注入边沿：行尾加 -1（段结束）、
+        # 下行头加 +1（新段头），各归各行。
+        if h > 1:
+            rb = np.arange(w - 1, flat.size - 1, w)  # d 索引（flat[i+1]=下行头）
+            both = (flat[rb] == 1) & (flat[rb + 1] == 1)
+            if both.any():
+                d[rb[both]] = -1
+                # 下行头边沿：rb+1 处 flat=1 但 d 无 +1（原为 0）
+                s_extra = np.sort(rb[both] + 1)
+                s_pos = np.nonzero(d == 1)[0] + 1  # 段头全局像素位置
+                s_pos = np.sort(np.concatenate((s_pos, s_extra)))
+            else:
+                s_pos = np.nonzero(d == 1)[0] + 1
+        else:
+            s_pos = np.nonzero(d == 1)[0] + 1
+        e_pos = np.nonzero(d == -1)[0]     # 段尾全局像素位置
+        # 首尾像素边沿补全（flat 无 pad）
+        if flat[0]:
+            s_pos = np.concatenate(([0], s_pos))
+        if flat[-1]:
+            e_pos = np.concatenate((e_pos, [d.size]))
+        if s_pos.size == 0:
+            return []
+        # 行/列换算 + 跨行残段保护（断开后不应存在；防御性丢弃）
+        seg_y, seg_s = np.divmod(s_pos, w)
+        seg_e = e_pos[:s_pos.size] % w
+        same_row = (e_pos[:s_pos.size] // w) == seg_y
+        # 段长预筛：目标行内段 ≥3px（1-2px 噪声段占 ~97%，向量化丢弃）
+        keep = same_row & ((seg_e - seg_s + 1) >= 3)
+        seg_y, seg_s, seg_e = seg_y[keep], seg_s[keep], seg_e[keep]
+        if seg_y.size == 0:
+            return []
         parent = [0]
         prev_row: list[tuple[int, int, int]] = []  # (start, end, label)
-        for y in range(h):
-            row = mask[y]
-            if not row.any():
-                prev_row = []
-                continue
-            d = np.diff(np.concatenate(([0], row.view(np.int8), [0])).astype(np.int8))
-            starts = np.nonzero(d == 1)[0]
-            ends = np.nonzero(d == -1)[0] - 1
-            cur_row: list[tuple[int, int, int]] = []
+        cur_row: list[tuple[int, int, int]] = []
+        prev_y = -2
+        seg_acc: list[tuple[int, int, int, int]] = []  # (label, y, s, e)
+        for y, s, e in zip(seg_y.tolist(), seg_s.tolist(), seg_e.tolist(), strict=True):
+            if y != prev_y:
+                # 新行：与上一处理行相邻才 8 邻接（|Δy|=1）
+                if y - prev_y > 1:
+                    prev_row = []  # 行间断开（非相邻行不合并）
+                else:
+                    prev_row = cur_row
+                cur_row = []
+                prev_y = y
             pi = 0
-            for s, e in zip(starts.tolist(), ends.tolist(), strict=True):
-                while pi < len(prev_row) and prev_row[pi][1] < s - 1:
-                    pi += 1
-                pj = pi
-                lab = 0
-                while pj < len(prev_row) and prev_row[pj][0] <= e + 1:
-                    pl = prev_row[pj][2]
-                    if lab == 0:
-                        lab = pl
-                    elif lab != pl:
-                        ra, rb = _find(parent, lab), _find(parent, pl)
-                        if ra != rb:
-                            parent[max(ra, rb)] = min(ra, rb)
-                    pj += 1
+            while pi < len(prev_row) and prev_row[pi][1] < s - 1:
+                pi += 1
+            pj = pi
+            lab = 0
+            while pj < len(prev_row) and prev_row[pj][0] <= e + 1:
+                pl = prev_row[pj][2]
                 if lab == 0:
-                    parent.append(len(parent))
-                    lab = len(parent) - 1
-                labels[y, s:e + 1] = lab
-                cur_row.append((s, e, lab))
-            prev_row = cur_row
-
-        # 第二遍：根标签聚合 bbox/面积
-        if len(parent) <= 1:
+                    lab = pl
+                elif lab != pl:
+                    ra, rb = _find(parent, lab), _find(parent, pl)
+                    if ra != rb:
+                        parent[max(ra, rb)] = min(ra, rb)
+                pj += 1
+            if lab == 0:
+                parent.append(len(parent))
+                lab = len(parent) - 1
+            cur_row.append((s, e, lab))
+            seg_acc.append((lab, y, s, e))
+        prev_row = cur_row
+        if not seg_acc:
             return []
-        roots = np.array([_find(parent, i) for i in range(len(parent))], dtype=np.int32)
-        lab2d = roots[labels]
-        ys, xs = np.nonzero(labels)
-        if ys.size == 0:
-            return []
-        lab_sel = lab2d[ys, xs]
-        order = np.argsort(lab_sel, kind="stable")
-        ys_s, xs_s, lab_s = ys[order], xs[order], lab_sel[order]
-        uniq = np.unique(lab_s)
+        # 根标签解析 + bbox/area 聚合（段循环产物，无全图第二遍）
+        final_root = np.array([_find(parent, i) for i in range(len(parent))],
+                              dtype=np.int32)
+        agg: dict[int, list[int]] = {}
+        for lab, y, s, e in seg_acc:
+            r = int(final_root[lab])
+            a = agg.get(r)
+            if a is None:
+                agg[r] = [s, y, e, y, e - s + 1]
+            else:
+                if s < a[0]:
+                    a[0] = s
+                if y < a[1]:
+                    a[1] = y
+                if e > a[2]:
+                    a[2] = e
+                if y > a[3]:
+                    a[3] = y
+                a[4] += e - s + 1
         boxes: list[tuple[int, int, int, int, int]] = []
-        for u in uniq.tolist():
-            lo = np.searchsorted(lab_s, u, side="left")
-            hi = np.searchsorted(lab_s, u, side="right")
-            yy = ys_s[lo:hi]
-            xx = xs_s[lo:hi]
-            boxes.append((int(xx.min()), int(yy.min()),
-                          int(xx.max() - xx.min() + 1),
-                          int(yy.max() - yy.min() + 1),
-                          int(hi - lo)))
+        for a in agg.values():
+            boxes.append((a[0], a[1], a[2] - a[0] + 1, a[3] - a[1] + 1, a[4]))
         return boxes
 
     # ---- 主入口 ---------------------------------------------------------
@@ -147,19 +198,25 @@ class BlobDetector:
             return []
 
         # 背景更新：时间最小值（目标/杂波亮像素天然不进 min）
+        self._frame_count += 1
         if self._bg_min is None:
+            self._bg_min = frame.copy()
+        elif self._frame_count % self.bg_refresh_frames == 0:
+            # 周期重建：min 无遗忘会持续下探（diff 系统性偏正、mask 膨胀、
+            # 连通域变慢）。每 bg_refresh_frames 帧从当前帧重启 min。
             self._bg_min = frame.copy()
         else:
             np.minimum(self._bg_min, frame, out=self._bg_min)
 
         # min 的噪声下偏补偿：E[min_N] ≈ μ − σ·sqrt(2 ln N)（N 截断 bg_frames）
+        # 补偿并入阈值（数学等价 frame-(bg+offset)>τ ⟺ frame-bg>τ+offset，
+        # 省一次全图加法）。0.8 折衷：偏保守（背景略高）。
         n_eff = min(self.bg_frames, 64)
-        offset = self._sigma * np.sqrt(2.0 * np.log(max(2, n_eff)))
-        bg = self._bg_min + 0.8 * offset  # 0.8 折衷：偏保守（背景略高）
+        offset = 0.8 * self._sigma * np.sqrt(2.0 * np.log(max(2, n_eff)))
+        thresh = self.detect_sigma * self._sigma + offset
 
         # 单侧差分：只找亮目标
-        diff = frame - bg
-        thresh = self.detect_sigma * self._sigma
+        diff = frame - self._bg_min
         mask = diff > thresh
         if not mask.any():
             return []

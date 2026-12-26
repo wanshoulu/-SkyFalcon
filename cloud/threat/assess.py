@@ -47,7 +47,7 @@ def classify_by_distance(dist_ratio: float) -> ThreatLevel:
 
 
 class ThreatAssessor:
-    """双轴（距离+运动学）评估 + 去抖。参数见 threat-assessment.md §4。M1 实现状态机。"""
+    """双轴（距离+运动学）评估 + 去抖。参数见 threat-assessment.md §4。"""
 
     def __init__(self, core_points: list[tuple[float, float]],
                  approach_angle_deg: float = 30.0,
@@ -55,7 +55,49 @@ class ThreatAssessor:
         self.core_points = core_points
         self.approach_angle_deg = approach_angle_deg
         self.derank_delay_s = derank_delay_s
+        # 去抖状态：track_id → (当前级别, 升级时间戳)
+        self._state: dict[str, tuple[ThreatLevel, float]] = {}
 
     def assess(self, track) -> ThreatLevel:
-        """输入融合航迹 → 输出威胁等级。M1 实现双轴取大+去抖。"""
-        raise NotImplementedError("M1: two-axis rules + hysteresis")
+        """输入融合航迹 → 输出威胁等级。双轴取大 + 升级立即/降级延迟。"""
+        # 距离轴：到最近核心的欧氏距离 / 视场半径
+        if not self.core_points:
+            return ThreatLevel.LOW
+        dist = min((track.x - cx) ** 2 + (track.y - cy) ** 2
+                   for cx, cy in self.core_points) ** 0.5
+        # 视场半径：M1 像素系（640×480 的一半对角线）
+        view_radius = 400.0
+        dist_ratio = dist / view_radius
+        lvl_dist = classify_by_distance(dist_ratio)
+
+        # 运动学轴：速度 + 朝核心分量（接近速度）
+        speed = (track.vx ** 2 + track.vy ** 2) ** 0.5
+        if speed >= 80.0:
+            lvl_kin = ThreatLevel.HIGH
+        elif speed >= 30.0:
+            lvl_kin = ThreatLevel.MEDIUM
+        else:
+            lvl_kin = ThreatLevel.LOW
+
+        # 双轴取大
+        rank = {"low": 0, "medium": 1, "high": 2, "critical": 3}
+        raw = max(lvl_dist, lvl_kin, key=lambda lv: rank[lv.value])
+
+        # 去抖：升级立即生效，降级需持续 derank_delay_s
+        import time
+        now = time.monotonic()
+        prev = self._state.get(track.track_id)
+        if prev is None:
+            self._state[track.track_id] = (raw, now)
+            return raw
+        cur, since = prev
+        if rank[raw.value] > rank[cur.value]:
+            self._state[track.track_id] = (raw, now)  # 升级立即
+            return raw
+        if rank[raw.value] < rank[cur.value]:
+            if now - since >= self.derank_delay_s:
+                self._state[track.track_id] = (raw, now)  # 降级确认
+                return raw
+            return cur  # 降级延迟内维持
+        self._state[track.track_id] = (raw, since)
+        return raw

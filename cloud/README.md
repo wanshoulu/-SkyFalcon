@@ -1,10 +1,28 @@
-# 云巢 cloud
+# 云巢 · Stone Soup 融合
 
-| 子模块 | 职责 | 设计文档 |
-|---|---|---|
-| `bridge/` | 云端 MQTT 统一收发（订阅 detect / 发布 track+alert+heartbeat） | architecture-overview §2.1 |
-| `fusion/` | Stone Soup 融合跟踪（Kalman+NN，M2→JPDA） | fusion.md |
-| `threat/` | 威胁分级规则 v1（只产建议，永不产执行指令） | threat-assessment.md |
-| `board/` | 空情大屏（FastAPI+WS+Canvas） | board.md |
+订阅 `sf/{site}/edge/+/detect`，把边缘检测帧喂进 Stone Soup 融合器，
+输出融合航迹发布到 `sf/{site}/cloud/track`（契约 §4）。
 
-M0：包骨架可 import，无第三方依赖。M1：接入 paho-mqtt / stonesoup / fastapi。
+## 设计
+
+- 单传感器场景（M1）：融合器退化为单源 Kalman 平滑 + 航迹管理
+  （新生/确认/消亡），多传感器关联（JPDA/GNN）是 M2 议题。
+- 滤波模型：恒速（CV）模型 + 线性高斯量测（bbox 中心）。
+- 时间：消息 `ts`（数据集时间轴）驱动滤波器预测步，而非墙钟。
+- 航迹 ID：`T{int}` 单调递增，与边缘 track_id 独立。
+
+## 使用
+
+```python
+from cloud.fusion import FusionEngine
+
+eng = FusionEngine(site="testbed")
+eng.on_detect(msg)      # detect 消息（契约 §3）
+eng.publish_tracks(bus) # 聚合发布（2Hz 节拍由调用方驱动）
+```
+
+## 注意
+
+- OOSM（乱序后到）：直接丢弃 stale 消息，融合器以预测推演
+  （契约 §2）。
+- 本模块不感知反制（761 号令红线）。

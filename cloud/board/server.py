@@ -1,9 +1,18 @@
 """空情大屏服务。设计：docs/02-tech-design/board.md；选型：ADR-005。
 
-FastAPI + WebSocket + Canvas。M1 实现时延迟 import 第三方（M0 骨架零依赖）。
+FastAPI + SSE（M1 简化：WebSocket → SSE，语义等价）+ Canvas（前端）。
 """
 
 from __future__ import annotations
+
+import asyncio
+import json
+from collections import deque
+from typing import Any
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 
 RING_BUFFER_SECONDS = 30  # 新连接补放历史窗口（board.md §4）
 STALE_FADE_S = 2.0        # last_update 超时淡化
@@ -22,3 +31,85 @@ def build_stats(lag_samples: list[float]) -> dict[str, float]:
         return ordered[k]
 
     return {"p50": pct(50), "p95": pct(95), "p99": pct(99), "n": len(lag_samples)}
+
+
+def create_app() -> FastAPI:
+    """工厂：每次测试/部署独立实例（避免模块级全局状态）。"""
+    app = FastAPI(title="SkyFalcon Cloud Board", version="0.1.0")
+    app.add_middleware(
+        CORSMiddleware, allow_origins=["*"], allow_methods=["GET"],
+        allow_headers=["*"])
+
+    state: dict[str, Any] = {
+        "tracks": {},          # track_id → track payload（最新）
+        "alerts": deque(maxlen=100),
+        "lag_samples": [],     # (recv_wallclock, msg_ts) 对
+        "subs": [],            # asyncio.Queue 列表
+    }
+    lock = asyncio.Lock()
+
+    async def ingest(msg: dict[str, Any], lag_ms: float) -> None:
+        """云端主循环调用：消息入大屏。"""
+        async with lock:
+            if msg["type"] == "track":
+                state["tracks"][msg["data"]["track_id"]] = msg["data"]
+            elif msg["type"] == "alert":
+                state["alerts"].append(msg["data"])
+            state["lag_samples"].append(lag_ms)
+            if len(state["lag_samples"]) > 600:
+                state["lag_samples"].pop(0)
+        for q in list(state["subs"]):
+            try:
+                q.put_nowait(msg)
+            except asyncio.QueueFull:
+                pass  # 慢消费者丢帧（大屏语义允许）
+
+    app.state.ingest = ingest
+    app.state.get_stats = lambda: build_stats(state["lag_samples"])
+
+    @app.get("/api/situation")
+    async def situation() -> dict[str, Any]:
+        async with lock:
+            return {
+                "ts": _now_iso(),
+                "tracks": list(state["tracks"].values()),
+                "alert_count": len(state["alerts"]),
+                "lag": build_stats(state["lag_samples"]),
+            }
+
+    @app.get("/api/alerts")
+    async def alerts() -> list[dict[str, Any]]:
+        async with lock:
+            return list(state["alerts"])[-20:]
+
+    @app.get("/api/events")
+    async def events() -> StreamingResponse:
+        q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=200)
+        async with lock:
+            state["subs"].append(q)
+
+        async def gen():
+            try:
+                while True:
+                    try:
+                        msg = await asyncio.wait_for(q.get(), timeout=15.0)
+                        yield f"data: {json.dumps(msg, ensure_ascii=False)}\n\n"
+                    except TimeoutError:
+                        yield ": keepalive\n\n"
+            finally:
+                async with lock:
+                    state["subs"].remove(q)
+
+        return StreamingResponse(gen(), media_type="text/event-stream")
+
+    @app.get("/api/health")
+    async def health() -> dict[str, str]:
+        return {"status": "ok", "ts": _now_iso()}
+
+    return app
+
+
+def _now_iso() -> str:
+    from datetime import UTC, datetime
+    t = datetime.now(UTC)
+    return t.strftime("%Y-%m-%dT%H:%M:%S.") + f"{t.microsecond // 1000:03d}Z"
