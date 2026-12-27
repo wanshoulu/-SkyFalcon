@@ -103,7 +103,11 @@
 <body>
 <header>
   <h1>🦅 SkyFalcon 空情大屏 <small style="color:#6a7ca0;font-size:11px">M1 POC</small></h1>
-  <div class="conn" id="conn">connecting…</div>
+  <div style="display:flex;align-items:center;gap:12px">
+    <span id="user-badge" style="font-size:12px;color:#6a7ca0"></span>
+    <a href="#" id="logout-link" onclick="doLogout(event)" style="font-size:12px;color:#6a7ca0;text-decoration:none">登出</a>
+    <div class="conn" id="conn">connecting…</div>
+  </div>
 </header>
 <div id="canvas-wrap"><canvas id="cv"></canvas></div>
 <aside>
@@ -241,6 +245,19 @@ function connectSSE() {
 connectSSE();
 setInterval(refreshSituation, 1000);
 refreshSituation();
+
+// 会话徽标 + 登出（401 时跳登录页）
+async function doLogout(ev) {
+  ev.preventDefault();
+  try { await fetch("/api/logout", { method: "POST" }); } catch (e) {}
+  location.replace("/login.html");
+}
+fetch("/api/session").then(r => {
+  if (r.status === 401) { location.replace("/login.html"); return null; }
+  return r.json();
+}).then(s => {
+  if (s) document.getElementById("user-badge").textContent = "👤 " + (s.user || "");
+}).catch(() => {});
 </script>
 </body>
 </html>

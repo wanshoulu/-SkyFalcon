@@ -99,7 +99,9 @@ def stack(tmp_path_factory):
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=ROOT)
     assert _wait_tcp(int(BROKER_PORT)), "broker 没起来"
     env = dict(os.environ, SF_BROKER_PORT=BROKER_PORT, SF_BOARD_PORT=BOARD_PORT,
-               SF_REPLAY_SPEED=str(REPLAY_SPEED), PYTHONIOENCODING="utf-8")
+               SF_REPLAY_SPEED=str(REPLAY_SPEED), PYTHONIOENCODING="utf-8",
+               # 鉴权由 tests/test_board_auth.py 覆盖；e2e 保持匿名语义
+               SF_AUTH="off")
     cloud = subprocess.Popen(
         [sys.executable, "-X", "utf8", "-m", "cloud.main"], env=env, cwd=ROOT,
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

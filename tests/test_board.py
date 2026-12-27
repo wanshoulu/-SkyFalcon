@@ -1,4 +1,8 @@
-"""大屏静态页与 SSE 流测试（不依赖 broker/cloud 进程）。"""
+"""大屏静态页与 SSE 流测试（不依赖 broker/cloud 进程）。
+
+鉴权旁路口径：SF_AUTH=off（旧 e2e 语义：匿名可访问全部 API）。
+登录/鉴权行为本身由 tests/test_board_auth.py 覆盖（SF_AUTH 默认 on）。
+"""
 
 import asyncio
 import json
@@ -7,6 +11,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from cloud.board.server import build_stats, create_app
+
+
+@pytest.fixture(autouse=True)
+def _auth_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SF_AUTH", "off")
+    monkeypatch.setenv("SF_SECRET", "test-secret-board")
 
 
 def test_build_stats_empty() -> None:

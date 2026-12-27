@@ -109,7 +109,11 @@ async def run(host: str = "127.0.0.1", port: int = 1883,
     """M1：MQTT 消费循环 + 融合 + 威胁 + 大屏服务（uvicorn）。"""
     import uvicorn
 
+    from cloud.board import auth
     from cloud.board.server import create_app
+
+    # 首次启动 bootstrap admin（SF_AUTH=off 时内部跳过）
+    auth.bootstrap_admin()
 
     bus = CloudBus(host=host, port=port, site=site)
     fusion = FusionEngine()

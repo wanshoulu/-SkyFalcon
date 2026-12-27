@@ -1,19 +1,23 @@
-"""空情大屏服务。设计：docs/02-tech-design/board.md；选型：ADR-005。
+"""空情大屏服务。设计：docs/02-tech-design/board.md；选型：ADR-005/006。
 
 FastAPI + SSE（M1 简化：WebSocket → SSE，语义等价）+ Canvas（前端）。
+登录与 API/SSE 鉴权：HMAC cookie 会话（ADR-006），SF_AUTH=off 可旁路。
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import os
 from collections import deque
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
+
+from cloud.board import auth
 
 RING_BUFFER_SECONDS = 30  # 新连接补放历史窗口（board.md §4）
 STALE_FADE_S = 2.0        # last_update 超时淡化
@@ -38,8 +42,10 @@ def create_app() -> FastAPI:
     """工厂：每次测试/部署独立实例（避免模块级全局状态）。"""
     app = FastAPI(title="SkyFalcon Cloud Board", version="0.1.0")
     app.add_middleware(
-        CORSMiddleware, allow_origins=["*"], allow_methods=["GET"],
+        CORSMiddleware, allow_origins=["*"], allow_methods=["GET", "POST"],
         allow_headers=["*"])
+
+    auth_enabled = os.environ.get("SF_AUTH", "on").lower() != "off"
 
     state: dict[str, Any] = {
         "tracks": {},          # track_id → track payload（最新）
@@ -48,6 +54,48 @@ def create_app() -> FastAPI:
         "subs": [],            # asyncio.Queue 列表
     }
     lock = asyncio.Lock()
+
+    # ── 鉴权（ADR-006）──────────────────────────────────
+
+    def require_user(request: Request) -> str:
+        """未登录抛 401；SF_AUTH=off 旁路（返回 anonymous）。"""
+        if not auth_enabled:
+            return "anonymous"
+        user = auth.verify_cookie(request.cookies.get(auth.COOKIE_NAME))
+        if user is None:
+            raise HTTPException(status_code=401, detail="未登录或会话过期")
+        return user
+
+    @app.post("/api/login")
+    async def login(body: dict[str, str], response: Response) -> dict[str, str]:
+        username = (body.get("username") or "").strip()
+        password = body.get("password") or ""
+        users = auth.load_users()
+        record = users.get(username)
+        if record is None or not auth.verify_password(password, record.get("password", "")):
+            raise HTTPException(status_code=401, detail="用户名或密码错误")
+        cookie = auth.issue_cookie(username)
+        response.set_cookie(
+            auth.COOKIE_NAME, cookie,
+            max_age=auth.SESSION_TTL_S, httponly=True, samesite="lax")
+        return {"user": username}
+
+    @app.post("/api/logout")
+    async def logout() -> Response:
+        # 显式构造并返回同一个 Response，确保 Set-Cookie 删除头送达客户端
+        resp = Response(status_code=204)
+        resp.delete_cookie(auth.COOKIE_NAME)
+        return resp
+
+    @app.get("/api/session")
+    async def session_info(request: Request) -> dict[str, Any]:
+        if auth_enabled:
+            user = auth.verify_cookie(request.cookies.get(auth.COOKIE_NAME))
+            if user is None:
+                raise HTTPException(status_code=401, detail="未登录")
+        else:
+            user = "anonymous"
+        return {"user": user, "auth_enabled": auth_enabled}
 
     async def ingest(msg: dict[str, Any], lag_ms: float) -> None:
         """云端主循环调用：消息入大屏。"""
@@ -76,7 +124,8 @@ def create_app() -> FastAPI:
     app.state.reset_lag = reset_lag
 
     @app.get("/api/situation")
-    async def situation() -> dict[str, Any]:
+    async def situation(request: Request) -> dict[str, Any]:
+        require_user(request)
         async with lock:
             return {
                 "ts": _now_iso(),
@@ -86,12 +135,14 @@ def create_app() -> FastAPI:
             }
 
     @app.get("/api/alerts")
-    async def alerts() -> list[dict[str, Any]]:
+    async def alerts(request: Request) -> list[dict[str, Any]]:
+        require_user(request)
         async with lock:
             return list(state["alerts"])[-20:]
 
     @app.get("/api/events")
-    async def events() -> StreamingResponse:
+    async def events(request: Request) -> StreamingResponse:
+        require_user(request)
         q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=200)
         async with lock:
             state["subs"].append(q)
@@ -114,11 +165,21 @@ def create_app() -> FastAPI:
     async def health() -> dict[str, str]:
         return {"status": "ok", "ts": _now_iso()}
 
-    # 静态大屏页（M1：单文件，无构建链）
-    from fastapi.staticfiles import StaticFiles  # noqa: PLC0415
-
+    # ── 静态页路由（ADR-006：登录页 + 大屏页）──────────
     static_dir = Path(__file__).parent / "static"
-    app.mount("/", StaticFiles(directory=static_dir, html=True), name="board")
+
+    @app.get("/login.html")
+    async def login_page() -> FileResponse:
+        return FileResponse(static_dir / "login.html")
+
+    @app.get("/")
+    async def root(request: Request) -> Response:
+        if not auth_enabled:
+            return FileResponse(static_dir / "index.html")
+        user = auth.verify_cookie(request.cookies.get(auth.COOKIE_NAME))
+        if user is None:
+            return RedirectResponse(url="/login.html", status_code=302)
+        return FileResponse(static_dir / "index.html")
 
     return app
 
