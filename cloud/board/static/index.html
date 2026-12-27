@@ -5,24 +5,25 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SkyFalcon 空情大屏</title>
 <style>
-  /* 设计语言对齐 Ontology-plus（NVIDIA 风格暗色令牌，ADR-006；
-     与 login.html 共用同一套 token，视觉连续）*/
+  /* 设计语言对齐 Ontology-plus 真实视觉（ADR-006，2026-12-27 像素实测修正）：
+     白底浅色系——白 #FFFFFF 页面 / zinc-100 #F4F4F5 面板 / zinc-200 #E4E4E7 边框 /
+     #18181B 文字 / NVIDIA 绿 #84B745 强调。与 login.html 共用同一套 token。
+     令牌出处：Ontology-plus docs/assets/qa-example.png 取色（light 84.1%）。*/
   :root {
-    --bg: #121214;              /* surface-system */
-    --panel: #202026;           /* surface-default */
-    --surface-header: #27272e;
-    --border: #3a3a43;          /* divider */
-    --border-strong: #52525c;
-    --text: #f0f0f3;            /* body */
-    --secondary: #b8b8c1;
-    --heading: #ffffff;
-    --accent: #8ad21a;          /* NVIDIA 绿 action */
-    --accent-hover: #b9f35a;
-    --on-accent: #121214;
-    --warn: #ffd233;
-    --danger: #f12c2c;
-    --ok: #1ad1c5;
-    --shadow: 0 2px 6px 0 rgba(0, 0, 0, .6);
+    --bg: #ffffff;
+    --panel: #f4f4f5;          /* zinc-100 */
+    --border: #e4e4e7;         /* zinc-200 */
+    --border-strong: #d4d4d8;  /* zinc-300 */
+    --text: #18181b;           /* zinc-900 */
+    --secondary: #71717a;      /* zinc-500 */
+    --heading: #18181b;
+    --accent: #84b745;         /* NVIDIA 绿 */
+    --accent-hover: #76a63c;
+    --on-accent: #ffffff;
+    --warn: #e0a800;
+    --danger: #d93a3a;
+    --ok: #84b745;
+    --shadow: 0 2px 8px rgba(24, 24, 27, .08);
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
@@ -44,9 +45,9 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    background: var(--surface-header);
+    background: var(--bg);
     border: 1px solid var(--border);
-    border-radius: .375rem;
+    border-radius: .5rem;
     padding: 0 16px;
     box-shadow: var(--shadow);
   }
@@ -61,9 +62,9 @@
   .user-box a { color: var(--secondary); text-decoration: none; }
   .user-box a:hover { color: var(--accent-hover); }
   #canvas-wrap {
-    background: var(--panel);
+    background: var(--bg);
     border: 1px solid var(--border);
-    border-radius: .375rem;
+    border-radius: .5rem;
     position: relative;
     overflow: hidden;
     box-shadow: var(--shadow);
@@ -72,7 +73,7 @@
   aside {
     background: var(--panel);
     border: 1px solid var(--border);
-    border-radius: .375rem;
+    border-radius: .5rem;
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -96,16 +97,16 @@
     padding: .375rem .5rem;
     margin-bottom: .375rem;
     border-radius: .375rem;
-    background: rgba(255, 210, 51, .08);
+    background: rgba(224, 168, 0, .12);
     border-left: 3px solid var(--warn);
   }
-  .alert.high { background: rgba(241, 44, 44, .1); border-left-color: var(--danger); }
+  .alert.high { background: #fdecec; border-left-color: var(--danger); }
   .alert .meta { color: var(--secondary); font-size: .6875rem; margin-top: 2px; }
   footer {
     grid-column: 1 / 3;
     background: var(--panel);
     border: 1px solid var(--border);
-    border-radius: .375rem;
+    border-radius: .5rem;
     display: grid;
     grid-template-columns: repeat(4, 1fr);
     gap: .5rem;
@@ -164,8 +165,8 @@ function draw() {
   ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
   const W = cv.width / devicePixelRatio, H = cv.height / devicePixelRatio;
   ctx.clearRect(0, 0, W, H);
-  // 网格（中性微亮，与暗色面板区分）
-  ctx.strokeStyle = "rgba(255,255,255,.05)";
+  // 网格（浅灰，白底上呈极淡格网）
+  ctx.strokeStyle = "rgba(24,24,27,.07)";
   ctx.lineWidth = 1;
   for (let x = 0; x < W; x += 60) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
   for (let y = 0; y < H; y += 60) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
@@ -179,7 +180,7 @@ function draw() {
     tr.push({ x: t.state.x, y: t.state.y, at: now });
     while (tr.length && now - tr[0].at > TRAIL_SEC * 1000) tr.shift();
     if (tr.length > 1) {
-      ctx.strokeStyle = "rgba(138,210,26,.45)";
+      ctx.strokeStyle = "rgba(132,183,69,.5)";
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.moveTo(tr[0].x * sx, tr[0].y * sy);
@@ -193,7 +194,7 @@ function draw() {
     ctx.translate(px, py);
     ctx.rotate(ang);
     const size = 9;
-    ctx.fillStyle = spd > 300 ? "#ffd233" : "#8ad21a";
+    ctx.fillStyle = spd > 300 ? "#e0a800" : "#84b745";
     ctx.beginPath();
     ctx.moveTo(size, 0);
     ctx.lineTo(-size * 0.7, size * 0.6);
@@ -203,7 +204,7 @@ function draw() {
     ctx.fill();
     ctx.restore();
     // 标签
-    ctx.fillStyle = "#b8b8c1";
+    ctx.fillStyle = "#52525b";
     ctx.font = "11px Consolas, monospace";
     ctx.fillText(`${t.track_id} ${spd.toFixed(0)}px/s q=${(t.quality ?? 0).toFixed(1)}`, px + 12, py - 10);
   }
@@ -230,7 +231,7 @@ function addAlert(a) {
   const box = document.getElementById("alerts");
   if (box.firstChild && box.firstChild.style && box.firstChild.style.color) box.innerHTML = "";
   const div = document.createElement("div");
-  div.className = "alert" + (a.level === "high" ? " high" : "");
+  div.className = "alert" + ((a.level === "high" || a.level === "critical") ? " high" : "");
   div.innerHTML = `<b>${esc(a.level)}</b> ${esc(a.track_id)} · ${esc(a.reason || "")}
     <div class="meta">${esc(a.ts || "")}</div>`;
   box.prepend(div);

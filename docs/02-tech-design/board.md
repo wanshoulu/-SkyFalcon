@@ -28,7 +28,7 @@
 - **不引入 ThingsBoard / Grafana**（M1）：反制场景需要定制空情视图（速度矢量、威胁色环、告警-航迹联动），Grafana 时序面板表达不了；ThingsBoard Edge 4.4+ BUSL 许可受限。自研 <300 行 JS。（ADR-005）
 - **Canvas 而非 SVG**：目标 ≤10 个，Canvas 简单且 60fps 无压力；
 - **WS 广播**：board 进程内部把 MQTT 消息直接转发给全部 WS 连接（不做服务端聚合，M1 客户端 ≤3）。
-- **登录与鉴权（M1.5）**：HMAC 自签 cookie 会话（`sf_session`，12h）+ scrypt 口令散列，`/api/*` 与 SSE 需登录，`SF_AUTH=off` 可旁路（CI/e2e 用）；登录页视觉对齐 Ontology-plus 暗色设计语言。详见 [ADR-006](../01-architecture/adr/ADR-006-board-auth.md)。
+- **登录与鉴权（M1.5）**：HMAC 自签 cookie 会话（`sf_session`，12h）+ scrypt 口令散列，`/api/*` 与 SSE 需登录，`SF_AUTH=off` 可旁路（CI/e2e 用）；登录页视觉对齐 Ontology-plus 浅色设计语言（白底 + NVIDIA 绿主按钮，2026-12-27 按其真实截图像素实测修正）。详见 [ADR-006](../01-architecture/adr/ADR-006-board-auth.md)。
 
 ## 4. 数据流
 

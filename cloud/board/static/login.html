@@ -5,26 +5,29 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SkyFalcon 登录</title>
 <style>
-  /* 设计语言对齐 Ontology-plus（NVIDIA 风格暗色令牌，ADR-006）*/
+  /* 设计语言对齐 Ontology-plus 真实视觉（ADR-006，2026-12-27 像素实测修正）：
+     白底浅色系——白 #FFFFFF 背景 / zinc-100 #F4F4F5 面板 / #18181B 文字 /
+     NVIDIA 绿 #84B745 实心主按钮（白字、8px 圆角）/ 浅绿 #ECF4E2 着色。
+     令牌出处：Ontology-plus docs/assets/qa-example.png 取色（light 84.1%）。*/
   :root {
-    --bg: #121214;
-    --surface: #202026;
-    --surface-header: #27272e;
-    --divider: #3a3a43;
-    --body: #f0f0f3;
-    --secondary: #b8b8c1;
-    --heading: #ffffff;
-    --action: #8ad21a;           /* NVIDIA 绿（暗色模式变体）*/
-    --action-hover: #b9f35a;
-    --on-action: #121214;
-    --error: #f12c2c;
-    --error-bg: rgba(241, 44, 44, .2);
-    --shadow-menu: 0 2px 6px rgba(0, 0, 0, .6);
+    --bg: #ffffff;
+    --panel: #f4f4f5;          /* zinc-100 */
+    --border: #e4e4e7;         /* zinc-200 */
+    --border-strong: #d4d4d8;  /* zinc-300 */
+    --text: #18181b;           /* zinc-900 */
+    --secondary: #71717a;      /* zinc-500 */
+    --heading: #18181b;
+    --action: #84b745;         /* NVIDIA 绿 */
+    --action-hover: #76a63c;
+    --on-action: #ffffff;
+    --error: #d93a3a;
+    --error-bg: #fdecec;
+    --shadow-card: 0 2px 8px rgba(24, 24, 27, .08);
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
     background: var(--bg);
-    color: var(--body);
+    color: var(--text);
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI",
                  "Microsoft YaHei", system-ui, sans-serif;
     font-weight: 450;
@@ -59,6 +62,11 @@
     display: flex;
     flex-direction: column;
     gap: 1rem;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: .5rem;
+    padding: 1.5rem;
+    box-shadow: var(--shadow-card);
   }
   .field { display: flex; flex-direction: column; gap: .375rem; }
   .field label {
@@ -70,17 +78,17 @@
   .field input {
     height: 2.5rem;
     padding: 0 .75rem;
-    border: 1px solid var(--divider);
+    border: 1px solid var(--border-strong);
     border-radius: .375rem;
-    background: var(--surface-header);
-    color: var(--heading);
+    background: var(--bg);
+    color: var(--text);
     font-size: .875rem;
     outline: none;
-    transition: border-color .15s ease, background-color .15s ease;
+    transition: border-color .15s ease, box-shadow .15s ease;
   }
   .field input:focus {
     border-color: var(--action);
-    background: var(--surface);
+    box-shadow: 0 0 0 3px rgba(132, 183, 69, .25);
   }
   .error {
     padding: .5rem .75rem;
@@ -95,7 +103,7 @@
   button {
     height: 2.5rem;
     border: 0;
-    border-radius: .375rem;
+    border-radius: .5rem;      /* 参考：8px 圆角实心绿按钮 */
     background: var(--action);
     color: var(--on-action);
     font-size: .875rem;
@@ -104,7 +112,7 @@
     transition: background-color .15s ease;
   }
   button:hover:not(:disabled) { background: var(--action-hover); }
-  button:disabled { opacity: .5; cursor: not-allowed; }
+  button:disabled { opacity: .55; cursor: not-allowed; }
   .hint {
     font-size: .75rem;
     line-height: 1.125rem;

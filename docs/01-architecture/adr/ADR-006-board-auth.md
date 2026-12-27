@@ -6,10 +6,10 @@
   - A. FastAPI 官方教程方案（OAuth2 Password + JWT Bearer header）：SSE 不可用（EventSource 无 header），直接出局。
   - B. Grafana 式短时 cookie session（itsdangerous 签名/服务端会话）：starlette SessionMiddleware 需引入 itsdangerous 依赖，且默认每响应回写 cookie；Grafana 本身是 AGPL 生态。
   - C. EMQX Dashboard（JWT）：同样 header 导向，且依赖 EMQX 节点内验证。
-  - D. Ontology-plus（NVIDIA Auto Ontology）方案（Better Auth + Next.js + Prisma 全家桶）：能力最全（SSO/API key/OAuth provider），但整套引入与「单文件零依赖大屏」冲突；**借鉴其登录页设计语言与暗色令牌体系**（见后果），不搬其技术栈。
+  - D. Ontology-plus（NVIDIA Auto Ontology）方案（Better Auth + Next.js + Prisma 全家桶）：能力最全（SSO/API key/OAuth provider），但整套引入与「单文件零依赖大屏」冲突；**借鉴其登录页设计语言与浅色令牌体系**（见后果），不搬其技术栈。
   - E. 标准库 HMAC 自签 cookie + scrypt 口令散列：零依赖、可审计、SSE 天然兼容。
 - 决策：E。`cloud/board/auth.py` 提供登录/登出/会话校验；口令用 `hashlib.scrypt`（标准库，内存难因子）存储在 JSON 用户文件（`SF_USERS_FILE`，默认 `data/board-users.json`，`.gitignore` 已覆盖 `data/`）；会话 cookie `sf_session` 为 `payload.signature`（payload=`exp:用户名:发行时间`，HMAC-SHA256 签名，`SF_SECRET` 环境变量或首次启动自动生成持久化）；默认有效期 12h。首次启动若无用户文件，自动创建 `admin` 账户并随机口令打日志（一次性 bootstrap，与 EMQX admin/public 同语义）。`SF_AUTH=off` 环境变量旁路全部门卫（本机开发/CI 复用现有 e2e，默认 on）。
-- 后果：+ 零新依赖、SSE 兼容、e2e 通过 SF_AUTH=off 无需改动；− 自签 cookie 需自行负责时钟偏移与登出（会话不可撤销，只能等 exp 过期或换 SF_SECRET 全量失效）；− scrypt 参数固定（N=2^14, r=8, p=1，~100ms/次，登录频率低可接受）；若 M5+ 引入人在回路/多角色，再评估升级到数据库会话可撤销方案。登录页视觉对齐 Ontology-plus：暗色底 + NVIDIA 绿主按钮 + 状态色体系（error/success/warning）+ 系统字体栈。
+- 后果：+ 零新依赖、SSE 兼容、e2e 通过 SF_AUTH=off 无需改动；− 自签 cookie 需自行负责时钟偏移与登出（会话不可撤销，只能等 exp 过期或换 SF_SECRET 全量失效）；− scrypt 参数固定（N=2^14, r=8, p=1，~100ms/次，登录频率低可接受）；若 M5+ 引入人在回路/多角色，再评估升级到数据库会话可撤销方案。登录页视觉对齐 Ontology-plus 真实截图（`docs/assets/qa-example.png` 像素实测：白 #FFFFFF 62.3% / zinc-100 #F4F4F5 / #18181B 文字 / NVIDIA 绿 #84B745 8.8%，light 占比 84.1%）：**浅色底** + NVIDIA 绿主按钮（白字、8px 圆角）+ 状态色体系（error/success/warning）+ 系统字体栈。2026-12-27 修正：首版误从其代码扒暗色令牌当作视觉（实为暗色模式 token），当日按参考截图改回浅色。
 
 ## 附：接口契约
 
