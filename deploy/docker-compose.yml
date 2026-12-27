@@ -49,8 +49,15 @@ services:
       SF_BOARD_PORT: "8000"
       # 必须与 edge 的 SF_REPLAY_SPEED 一致（lag 时间轴映射口径）。
       SF_REPLAY_SPEED: "0.5"
+      # 大屏登录（ADR-006）：默认开。首次启动 admin 初始口令看容器日志
+      # （docker compose logs cloud-fusion）；内网匿名场景设 SF_AUTH=off。
+      SF_AUTH: "on"
     ports:
       - "8000:8000"     # 大屏 API + 静态页
+    volumes:
+      # 大屏登录态持久化（ADR-006）：users/secret 落命名卷，
+      # 否则容器重启 → admin 密码重新生成、全会话密钥轮换失效。
+      - sf-cloud-data:/app/data
     depends_on:
       emqx:
         condition: service_healthy
@@ -61,3 +68,6 @@ services:
 networks:
   sf-net:
     driver: bridge
+
+volumes:
+  sf-cloud-data:
