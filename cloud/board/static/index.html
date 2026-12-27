@@ -5,27 +5,38 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SkyFalcon 空情大屏</title>
 <style>
+  /* 设计语言对齐 Ontology-plus（NVIDIA 风格暗色令牌，ADR-006；
+     与 login.html 共用同一套 token，视觉连续）*/
   :root {
-    --bg: #0a0f1e;
-    --panel: #101830;
-    --border: #1e2a4a;
-    --text: #c8d6f0;
-    --accent: #4da3ff;
-    --warn: #ffb020;
-    --danger: #ff4d5e;
-    --ok: #3ddc84;
+    --bg: #121214;              /* surface-system */
+    --panel: #202026;           /* surface-default */
+    --surface-header: #27272e;
+    --border: #3a3a43;          /* divider */
+    --border-strong: #52525c;
+    --text: #f0f0f3;            /* body */
+    --secondary: #b8b8c1;
+    --heading: #ffffff;
+    --accent: #8ad21a;          /* NVIDIA 绿 action */
+    --accent-hover: #b9f35a;
+    --on-accent: #121214;
+    --warn: #ffd233;
+    --danger: #f12c2c;
+    --ok: #1ad1c5;
+    --shadow: 0 2px 6px 0 rgba(0, 0, 0, .6);
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
     background: var(--bg);
     color: var(--text);
-    font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text",
+                 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    font-weight: 450;
     height: 100vh;
     display: grid;
     grid-template-columns: 1fr 340px;
     grid-template-rows: 52px 1fr 150px;
-    gap: 8px;
-    padding: 8px;
+    gap: .5rem;
+    padding: .5rem;
     overflow: hidden;
   }
   header {
@@ -33,68 +44,79 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    background: var(--panel);
+    background: var(--surface-header);
     border: 1px solid var(--border);
-    border-radius: 6px;
+    border-radius: .375rem;
     padding: 0 16px;
+    box-shadow: var(--shadow);
   }
-  header h1 { font-size: 18px; font-weight: 600; color: var(--accent); }
-  header .conn { font-size: 12px; }
+  header h1 { font-size: 1.125rem; font-weight: 600; color: var(--heading); }
+  header h1 .logo { margin-right: .375rem; }
+  header .sub { color: var(--secondary); font-weight: 450; }
+  header .conn { font-size: .75rem; }
   .conn-ok { color: var(--ok); }
   .conn-bad { color: var(--danger); }
+  .user-box { display: flex; align-items: center; gap: .75rem; font-size: .75rem; }
+  .user-box .user { color: var(--secondary); }
+  .user-box a { color: var(--secondary); text-decoration: none; }
+  .user-box a:hover { color: var(--accent-hover); }
   #canvas-wrap {
     background: var(--panel);
     border: 1px solid var(--border);
-    border-radius: 6px;
+    border-radius: .375rem;
     position: relative;
     overflow: hidden;
+    box-shadow: var(--shadow);
   }
   #canvas-wrap canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
   aside {
     background: var(--panel);
     border: 1px solid var(--border);
-    border-radius: 6px;
+    border-radius: .375rem;
     display: flex;
     flex-direction: column;
     overflow: hidden;
+    box-shadow: var(--shadow);
   }
   aside h2 {
-    font-size: 13px;
-    padding: 8px 12px;
+    font-size: .8125rem;
+    font-weight: 600;
+    padding: .5rem .75rem;
     border-bottom: 1px solid var(--border);
-    color: var(--accent);
+    color: var(--secondary);
     flex: none;
   }
   #alerts {
     flex: 1;
     overflow-y: auto;
-    padding: 8px 12px;
-    font-size: 12px;
+    padding: .5rem .75rem;
+    font-size: .75rem;
   }
   .alert {
-    padding: 6px 8px;
-    margin-bottom: 6px;
-    border-radius: 4px;
-    background: rgba(255, 176, 32, .08);
+    padding: .375rem .5rem;
+    margin-bottom: .375rem;
+    border-radius: .375rem;
+    background: rgba(255, 210, 51, .08);
     border-left: 3px solid var(--warn);
   }
-  .alert.high { background: rgba(255, 77, 94, .1); border-left-color: var(--danger); }
-  .alert .meta { color: #6a7ca0; font-size: 11px; margin-top: 2px; }
+  .alert.high { background: rgba(241, 44, 44, .1); border-left-color: var(--danger); }
+  .alert .meta { color: var(--secondary); font-size: .6875rem; margin-top: 2px; }
   footer {
     grid-column: 1 / 3;
     background: var(--panel);
     border: 1px solid var(--border);
-    border-radius: 6px;
+    border-radius: .375rem;
     display: grid;
     grid-template-columns: repeat(4, 1fr);
-    gap: 8px;
-    padding: 10px 14px;
+    gap: .5rem;
+    padding: .625rem .875rem;
     align-items: center;
+    box-shadow: var(--shadow);
   }
   .metric { text-align: center; }
-  .metric .label { font-size: 11px; color: #6a7ca0; margin-bottom: 4px; }
-  .metric .value { font-size: 22px; font-weight: 600; color: var(--text); }
-  .metric .value small { font-size: 11px; font-weight: 400; color: #6a7ca0; }
+  .metric .label { font-size: .6875rem; color: var(--secondary); margin-bottom: .25rem; }
+  .metric .value { font-size: 1.375rem; font-weight: 600; color: var(--heading); }
+  .metric .value small { font-size: .6875rem; font-weight: 400; color: var(--secondary); }
   .value.danger { color: var(--danger); }
   .value.warn { color: var(--warn); }
   .value.ok { color: var(--ok); }
@@ -102,17 +124,17 @@
 </head>
 <body>
 <header>
-  <h1>🦅 SkyFalcon 空情大屏 <small style="color:#6a7ca0;font-size:11px">M1 POC</small></h1>
-  <div style="display:flex;align-items:center;gap:12px">
-    <span id="user-badge" style="font-size:12px;color:#6a7ca0"></span>
-    <a href="#" id="logout-link" onclick="doLogout(event)" style="font-size:12px;color:#6a7ca0;text-decoration:none">登出</a>
+  <h1><span class="logo">🦅</span>SkyFalcon 空情大屏 <small class="sub">M1 POC</small></h1>
+  <div class="user-box">
+    <span class="user" id="user-badge"></span>
+    <a href="#" id="logout-link" onclick="doLogout(event)">登出</a>
     <div class="conn" id="conn">connecting…</div>
   </div>
 </header>
 <div id="canvas-wrap"><canvas id="cv"></canvas></div>
 <aside>
   <h2>威胁告警</h2>
-  <div id="alerts"><div style="color:#6a7ca0;padding:12px">等待 SSE 事件流…</div></div>
+  <div id="alerts"><div style="color:var(--secondary);padding:12px">等待 SSE 事件流…</div></div>
 </aside>
 <footer>
   <div class="metric"><div class="label">活动航迹</div><div class="value" id="m-tracks">0</div></div>
@@ -142,8 +164,8 @@ function draw() {
   ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
   const W = cv.width / devicePixelRatio, H = cv.height / devicePixelRatio;
   ctx.clearRect(0, 0, W, H);
-  // 网格
-  ctx.strokeStyle = "rgba(77,163,255,.08)";
+  // 网格（中性微亮，与暗色面板区分）
+  ctx.strokeStyle = "rgba(255,255,255,.05)";
   ctx.lineWidth = 1;
   for (let x = 0; x < W; x += 60) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
   for (let y = 0; y < H; y += 60) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
@@ -157,7 +179,7 @@ function draw() {
     tr.push({ x: t.state.x, y: t.state.y, at: now });
     while (tr.length && now - tr[0].at > TRAIL_SEC * 1000) tr.shift();
     if (tr.length > 1) {
-      ctx.strokeStyle = "rgba(77,163,255,.45)";
+      ctx.strokeStyle = "rgba(138,210,26,.45)";
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.moveTo(tr[0].x * sx, tr[0].y * sy);
@@ -171,7 +193,7 @@ function draw() {
     ctx.translate(px, py);
     ctx.rotate(ang);
     const size = 9;
-    ctx.fillStyle = spd > 300 ? "#ffb020" : "#4da3ff";
+    ctx.fillStyle = spd > 300 ? "#ffd233" : "#8ad21a";
     ctx.beginPath();
     ctx.moveTo(size, 0);
     ctx.lineTo(-size * 0.7, size * 0.6);
@@ -181,7 +203,7 @@ function draw() {
     ctx.fill();
     ctx.restore();
     // 标签
-    ctx.fillStyle = "#9ab4e0";
+    ctx.fillStyle = "#b8b8c1";
     ctx.font = "11px Consolas, monospace";
     ctx.fillText(`${t.track_id} ${spd.toFixed(0)}px/s q=${(t.quality ?? 0).toFixed(1)}`, px + 12, py - 10);
   }
