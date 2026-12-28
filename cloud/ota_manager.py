@@ -63,7 +63,10 @@ def evaluate_params_on_scenario(data_prefix: str,
     with open(f"{data_prefix}_meta.json", encoding="utf-8") as fh:
         meta = json.load(fh)
     truth = np.load(f"{data_prefix}_truth.npy")
-    dim_windows = [(w[0], w[1]) for w in meta.get("dim_windows", [])]
+    # 评测窗:合成场景用 dim_windows(难例窗);真实数据集段(au410)
+    # 无遮蔽窗概念 → 全程都是评测窗(否则 tot=0,recall 恒 0)。
+    dim_windows = ([(w[0], w[1]) for w in meta.get("dim_windows", [])]
+                   or [(0.0, float("inf"))])
 
     n_frames, fps = meta["n_frames"], meta["fps"]
     det = BlobDetector(detect_sigma=float(params.get("detect_sigma", 3.0)),

@@ -29,7 +29,11 @@ from sim.prerender import CHUNK_FRAMES  # noqa: E402
 
 def run_pipeline(prefix: Path, detect_sigma: float = 3.0,
                  min_area_px: int = 4, tol_px: float = 20.0) -> dict:
-    """在单个场景上跑检测→跟踪,返回连续率 + 输出轨统计。"""
+    """在单个场景上跑检测→跟踪,返回连续率(Pd@R 口径) + false-track 统计。
+
+    false_track:输出航迹在容差内从未命中任何真值点的航迹(纯杂波轨)。
+    FAR/hour = false_tracks / 段时长(数据集时间轴) × 3600。
+    """
     stem = prefix.name
     meta = json.loads((prefix.parent / (stem + "_meta.json")).read_text("utf-8"))
     truth = np.load(prefix.parent / (stem + "_truth.npy"))
@@ -52,12 +56,34 @@ def run_pipeline(prefix: Path, detect_sigma: float = 3.0,
     out = [{"track_id": k, "samples": v} for k, v in tracks_out.items()]
     truth_list = [[(float(r[0]), float(r[1]))] if r[2] else [] for r in truth[:, 0, :]]
     cont = track_continuity(truth_list, out, tol_px=tol_px)
+
+    # false-track:逐航迹统计容差内命中真值的样本数
+    false_tracks = 0
+    hit_ratio: dict[str, float] = {}
+    for t in out:
+        hits = 0
+        for fi, x, y in t["samples"]:
+            positions = truth_list[fi] if fi < len(truth_list) else []
+            if any(((gx - x) ** 2 + (gy - y) ** 2) ** 0.5 <= tol_px
+                   for gx, gy in positions):
+                hits += 1
+        ratio = hits / len(t["samples"]) if t["samples"] else 0.0
+        hit_ratio[t["track_id"]] = ratio
+        if hits == 0:
+            false_tracks += 1
+
+    dur_h = meta["n_frames"] / meta["fps"] / 3600.0
     return {
         "prefix": str(prefix),
+        "segment": meta.get("segment", stem),
+        "params": {"detect_sigma": detect_sigma, "min_area_px": min_area_px},
         "n_frames": meta["n_frames"],
         "presence": int(truth[:, :, 2].sum()),
         "continuity": cont["overall"],
         "n_out_tracks": len(tracks_out),
+        "false_tracks": false_tracks,
+        "false_tracks_per_hour": round(false_tracks / dur_h, 1) if dur_h else None,
+        "n_matched_tracks": sum(1 for r in hit_ratio.values() if r > 0),
         "out_track_samples": int(sum(len(v) for v in tracks_out.values())),
     }
 
@@ -66,11 +92,16 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("prefixes", nargs="*", type=Path)
     ap.add_argument("--out", type=Path, default=None, help="结果 JSON 落盘路径")
+    ap.add_argument("--detect-sigma", type=float, default=3.0,
+                    help="BlobDetector z 分数阈值(标定基线 2.2)")
+    ap.add_argument("--min-area-px", type=int, default=4,
+                    help="最小连通域面积")
     args = ap.parse_args()
 
     results = []
     for p in args.prefixes:
-        r = run_pipeline(p)
+        r = run_pipeline(p, detect_sigma=args.detect_sigma,
+                         min_area_px=args.min_area_px)
         print(json.dumps(r, ensure_ascii=False))
         results.append(r)
 
