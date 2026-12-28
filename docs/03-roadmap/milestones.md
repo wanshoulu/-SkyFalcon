@@ -9,7 +9,7 @@
 | **M0** | 研发基座 | 文档骨架齐全、模块骨架可 import、git 提交链干净 | ✅ 本轮 |
 | **M1** | 桌面级端到端 POC | compose 一键起 + 延迟 P95<500ms + 航迹连续率≥80% + 契约测试绿 | ✅ 本轮 |
 | **M2** | 多源融合 | +雷达/RF/声学仿真源，Stone Soup 多源关联，航迹连续率≥90%（多源场景） | 3–4 周 |
-| **M3** | 边云闭环 | 联合推理 + 难例回传 + 模型 OTA，注入难例后 24h 指标回升 | 4–6 周 |
+| **M3** | 边云闭环 | 联合推理 + 难例回传 + 模型 OTA，注入难例后 24h 指标回升 | ✅ 本轮 |
 | **M4** | 野外化 | 真实数据集（Anti-UAV 等）+ 真实场地口径评测，假目标率<10% | 待评估 |
 | **M5+** | 任务链 | 威胁分级→反制建议→人在回路，全链路可审计 | 待评估 |
 
@@ -84,6 +84,19 @@ Anti-UAV410/Visible-Track 数据集下载 → `tools/dataset_convert.py` 转标�
 - 模型 OTA：云端聚合训练 → 版本化下发 → 边缘灰度切换；
 - 断网自治：MQTT 断链本地缓存 + 恢复重放；
 - 验收：注入难例序列后 24h 内检测召回回升 ≥5pp；断网 60s 恢复后数据零丢失。
+
+**状态（2026-12-28）：验收通过**（设计见 [../02-tech-design/edge-cloud-loop.md](../02-tech-design/edge-cloud-loop.md)，e2e 见 `tests/test_e2e_m3.py`）：
+
+| 验收项 | 口径 | 实测 | 判定 |
+|---|---|---|---|
+| 难例触发 OTA | hard ≥ 阈值自动寻优 | hard=60 → ota=1 + ota_ack=1（e2e 全自动） | ✅ |
+| 召回回升 ≥5pp | 暗窗 track 覆盖率 OTA 前后 | early 33% → late 107%（σ 3.0→1.8，1x 回放） | ✅ |
+| 断网零丢失 | journal direct+buffered=发布数 | 断链 40s：direct=30、buffered=1219、drain 1219/1219 | ✅ |
+| 契约测试绿 | check_contracts + pytest | hard/ota/ota_ack schema 全过；全量 81 passed | ✅ |
+
+口径说明（与 M1 一致的简化，M3 已含 60s 断链）：
+- 联合推理以「参数级寻优」实现（经典 CV 检测器无模型权重可下发的场景下，σ/min_blob 走同一 OTA 管线——管线对模型权重 OTA 前向兼容）；
+- 防降级门槛（gain≥5pp、false_tracks≤2、批次消费）在单测覆盖（`tests/test_m3_loop.py` 17 项）。
 
 ## M4 · 野外化
 

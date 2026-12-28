@@ -9,6 +9,7 @@
     python -m sim.prerender --preset easy
     python -m sim.prerender --preset hard
     python -m sim.prerender --preset m2
+    python -m sim.prerender --preset m3
 """
 
 from __future__ import annotations
@@ -22,9 +23,10 @@ from pathlib import Path
 import numpy as np
 
 from sim.render import EPOCH_START_S, Scenario
-from sim.scenario import EASY, HARD, M2_MULTI, ScenarioParams
+from sim.scenario import EASY, HARD, M2_MULTI, M3_DIM, ScenarioParams
 
-PRESETS: dict[str, ScenarioParams] = {"easy": EASY, "hard": HARD, "m2": M2_MULTI}
+PRESETS: dict[str, ScenarioParams] = {"easy": EASY, "hard": HARD, "m2": M2_MULTI,
+                                      "m3": M3_DIM}
 CHUNK_FRAMES = 500
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
@@ -49,6 +51,8 @@ def prerender(params: ScenarioParams, stem: Path) -> dict[str, object]:
         "preset": str(stem.name),
         # M2：遮挡窗（EO 盲区；msim_node 读此参数——单一真理源）
         "occlusions": [[t0, t1] for (t0, t1) in p.occlusions],
+        # M3：暗淡窗（低 SNR 难例源；OTA 聚合的靶区）
+        "dim_windows": [[t0, t1, amp] for (t0, t1, amp) in p.dim_windows],
     }
 
     truth = np.zeros((n_frames, p.n_targets, 3), dtype=np.float32)

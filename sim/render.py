@@ -78,6 +78,8 @@ class Scenario:
     真值旁路：[(x, y), ...] 每帧，仅评测用，不进 MQTT 消息。
     遮挡窗（params.occlusions，M2）：EO 视线被遮——帧上不画亮斑，真值仍连续
     （物理位置保留，雷达/声学模型继续可用；与 blink 的目标消失语义区分，msim.md §3）。
+    暗淡窗（params.dim_windows，M3）：窗内亮斑峰值幅度 200 → amp（信号级衰减，
+    低 SNR 难例源）。真值不变——检测器漏检由参数/模型决定，闭环 OTA 的靶子。
     """
 
     def __init__(self, params: ScenarioParams | None = None) -> None:
@@ -113,7 +115,12 @@ class Scenario:
                 y0, y1 = max(0, int(y) - r), min(p.height, int(y) + r + 1)
                 gx, gy = np.meshgrid(np.arange(x0, x1, dtype=np.float64),
                                       np.arange(y0, y1, dtype=np.float64))
-                blob = 200.0 * np.exp(-((gx - x) ** 2 + (gy - y) ** 2) / (2 * sigma ** 2))
+                amp = 200.0
+                for (dt0, dt1, d_amp) in p.dim_windows:
+                    if dt0 <= t < dt1:
+                        amp = d_amp
+                        break
+                blob = amp * np.exp(-((gx - x) ** 2 + (gy - y) ** 2) / (2 * sigma ** 2))
                 frame[y0:y1, x0:x1] += blob.astype(np.float32)
             # 椒盐杂波（假亮点，模拟误检源；率 = clutter_rate × 1000 像素/帧）
             n_clutter = int(rng.poisson(p.clutter_rate * 1000))

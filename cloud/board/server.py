@@ -2,6 +2,7 @@
 
 FastAPI + SSE（M1 简化：WebSocket → SSE，语义等价）+ Canvas（前端）。
 登录与 API/SSE 鉴权：HMAC cookie 会话（ADR-006），SF_AUTH=off 可旁路。
+M3：/api/ota 暴露 OTA 闭环状态（快照由 cloud.main 注入 app.state）。
 """
 
 from __future__ import annotations
@@ -115,6 +116,19 @@ def create_app() -> FastAPI:
 
     app.state.ingest = ingest
     app.state.get_stats = lambda: build_stats(state["lag_samples"])
+
+    @app.get("/api/ota")
+    async def ota_status(request: Request) -> dict[str, Any]:
+        """OTA 闭环状态（M3：hard 计数/版本/deployed/最近回执）。
+
+        快照函数由 cloud.main 注入（app.state.ota_snapshot）；
+        未注入（独立 board 测试）返回 503。
+        """
+        require_user(request)
+        snapshot = getattr(app.state, "ota_snapshot", None)
+        if snapshot is None:
+            raise HTTPException(status_code=503, detail="OTA 未接入")
+        return snapshot()
 
     async def reset_lag() -> None:
         """新回放会话：清 lag 样本（跨会话混合会污染 P95 口径）。"""

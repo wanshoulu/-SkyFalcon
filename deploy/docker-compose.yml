@@ -30,6 +30,11 @@ services:
       # 0.5x 回放稳态 lag P95 ≈ 58ms（实测）。换更强硬件可上调。
       SF_REPLAY_SPEED: "0.5"
       SF_SCENARIO_SEED: "42"
+      # M3：断网自治 + OTA 参数状态目录（journal.jsonl / params.json 都
+      # 落这里）。没有此卷，容器重启丢 journal → 断网零丢失口径失效。
+      SF_EDGE_STATE_DIR: /app/data
+    volumes:
+      - sf-edge-data:/app/data
     depends_on:
       emqx:
         condition: service_healthy
@@ -52,6 +57,10 @@ services:
       # 大屏登录（ADR-006）：默认开。首次启动 admin 初始口令看容器日志
       # （docker compose logs cloud-fusion）；内网匿名场景设 SF_AUTH=off。
       SF_AUTH: "on"
+      # M3：OTA 闭环。data_prefix 指向容器内场景目录（Dockerfile.cloud
+      # 预渲染或挂载）；hard_min=3 防难例噪声过早触发寻优。
+      SF_OTA_HARD_MIN: "3"
+      SF_OTA_STATE: /app/data/ota_state.json
     ports:
       - "8000:8000"     # 大屏 API + 静态页
     volumes:
@@ -71,3 +80,4 @@ networks:
 
 volumes:
   sf-cloud-data:
+  sf-edge-data:

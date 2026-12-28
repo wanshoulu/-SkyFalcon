@@ -18,7 +18,7 @@ from pathlib import Path
 # ---------- 契约常量（contracts-v1） ----------
 
 SCHEMA_VERSION = "sf.v1"
-TYPES = ("detect", "track", "alert", "heartbeat")
+TYPES = ("detect", "track", "alert", "heartbeat", "hard", "ota", "ota_ack")
 LEVELS = ("low", "medium", "high", "critical")
 TRACKER_STATUSES = ("confirmed", "tentative", "coasting", "raw")
 CLS_M1 = ("uav",)
@@ -29,6 +29,11 @@ FRAMES = ("site", "local")
 RF_BANDS = ("ism-2g4", "ism-5g8")
 RF_FREQ_MHZ = (900.0, 6000.0)
 RF_POWER_DBM = (-20.0, 40.0)
+
+# v1.2 增补（contracts-v1 §6a/§6b/§6c）：M3 边云闭环三消息
+HARD_TRIGGERS = ("track-lost", "miss-streak")
+OTA_SIGMA_RANGE = (1.5, 4.0)
+OTA_MIN_AREA_RANGE = (2, 16)
 
 TS_PATTERN = re.compile(
     r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$"
@@ -208,11 +213,79 @@ def check_heartbeat(msg: dict) -> None:
         raise ContractError(f"{where}: lag_ms must be >= 0")
 
 
+def check_hard(msg: dict) -> None:
+    where = "hard.data"
+    data = msg["data"]
+    _require(data, "frame_id", (int,), where)
+    _require(data, "frame_ts", (str,), where)
+    _require(data, "trigger", (str,), where)
+    _require(data, "coasting_tracks", (int,), where)
+    _require(data, "published_tracks", (int,), where)
+    _require(data, "detector_params", (dict,), where)
+    _check_ts(data["frame_ts"], where)
+    _check_enum(data["trigger"], HARD_TRIGGERS, where, "trigger")
+    if data["coasting_tracks"] < 0 or data["published_tracks"] < 0:
+        raise ContractError(f"{where}: track counts must be >= 0")
+    _check_detector_params(data["detector_params"], where)
+
+
+def _check_detector_params(params: dict, where: str) -> None:
+    """detect 参数快照/OTA 下发共用的参数域校验（§6a/§6b）。"""
+    for key in params:
+        if key not in ("detect_sigma", "min_area_px"):
+            raise ContractError(f"{where}: unknown detector param '{key}'")
+    if "detect_sigma" in params:
+        v = params["detect_sigma"]
+        if not isinstance(v, (int, float)) or not (
+                OTA_SIGMA_RANGE[0] <= v <= OTA_SIGMA_RANGE[1]):
+            raise ContractError(f"{where}: detect_sigma out of {OTA_SIGMA_RANGE}")
+    if "min_area_px" in params:
+        v = params["min_area_px"]
+        if not isinstance(v, int) or not (
+                OTA_MIN_AREA_RANGE[0] <= v <= OTA_MIN_AREA_RANGE[1]):
+            raise ContractError(f"{where}: min_area_px out of {OTA_MIN_AREA_RANGE}")
+
+
+def check_ota(msg: dict) -> None:
+    where = "ota.data"
+    data = msg["data"]
+    _require(data, "model_version", (str,), where)
+    _require(data, "params", (dict,), where)
+    _require(data, "rollout_pct", (int,), where)
+    _require(data, "hard_count", (int,), where)
+    _require(data, "training_note", (str,), where)
+    if not re.match(r"^m-\d+$", data["model_version"]):
+        raise ContractError(f"{where}: model_version must match 'm-{{n}}'")
+    _check_detector_params(data["params"], where)
+    if not 0 < data["rollout_pct"] <= 100:
+        raise ContractError(f"{where}: rollout_pct must be in (0, 100]")
+    if data["hard_count"] < 0:
+        raise ContractError(f"{where}: hard_count must be >= 0")
+
+
+def check_ota_ack(msg: dict) -> None:
+    where = "ota_ack.data"
+    data = msg["data"]
+    _require(data, "model_version", (str,), where)
+    _require(data, "applied", (bool,), where)
+    _require(data, "from_version", (str,), where)
+    if not re.match(r"^m-\d+$", data["model_version"]):
+        raise ContractError(f"{where}: model_version must match 'm-{{n}}'")
+    if data["from_version"] != "m-0" and not re.match(
+            r"^m-\d+$", data["from_version"]):
+        raise ContractError(f"{where}: from_version must match 'm-{{n}}' or 'm-0'")
+    if "frame_id" in data and not isinstance(data["frame_id"], int):
+        raise ContractError(f"{where}: frame_id must be int")
+
+
 _CHECKERS = {
     "detect": check_detect,
     "track": check_track,
     "alert": check_alert,
     "heartbeat": check_heartbeat,
+    "hard": check_hard,
+    "ota": check_ota,
+    "ota_ack": check_ota_ack,
 }
 
 
@@ -269,6 +342,52 @@ SAMPLES: dict[str, dict] = {
     },
 }
 
+# v1.2 增补样例（M3 边云闭环；缺省不发 = M1/M2 语义，与 v1.0 样例互为兼容回归）
+SAMPLES_V12: dict[str, dict] = {
+    "hard": {
+        "schema": "sf.v1", "type": "hard", "site": "testbed", "source": "eo-ir-01",
+        "ts": TS, "seq": 300,
+        "data": {
+            "frame_id": 402, "frame_ts": TS,
+            "trigger": "track-lost",
+            "coasting_tracks": 1, "published_tracks": 0,
+            "detector_params": {"detect_sigma": 3.0, "min_area_px": 4},
+        },
+    },
+    "ota": {
+        "schema": "sf.v1", "type": "ota", "site": "testbed", "source": "ota-01",
+        "ts": TS, "seq": 12,
+        "data": {
+            "model_version": "m-2",
+            "params": {"detect_sigma": 2.4, "min_area_px": 4},
+            "rollout_pct": 100,
+            "hard_count": 13,
+            "training_note": "recall 0.10->0.77, far_tracks +0",
+        },
+    },
+    "ota_ack": {
+        "schema": "sf.v1", "type": "ota_ack", "site": "testbed",
+        "source": "eo-ir-01",
+        "ts": TS, "seq": 305,
+        "data": {
+            "model_version": "m-2", "applied": True,
+            "from_version": "m-1", "frame_id": 410,
+        },
+    },
+}
+
+
+def _validate_all_builtin() -> int:
+    failed = 0
+    for name, sample in {**SAMPLES, **SAMPLES_V11, **SAMPLES_V12}.items():
+        try:
+            validate(sample)
+            print(f"[ok] {name} sample")
+        except ContractError as e:
+            failed += 1
+            print(f"[FAIL] {name} sample: {e}")
+    return failed
+
 # v1.1 增补样例（M2 多源；缺省字段 = M1 语义，与上面 v1.0 样例互为兼容回归）
 SAMPLES_V11: dict[str, dict] = {
     "detect_radar_point": {
@@ -311,15 +430,7 @@ SAMPLES_V11: dict[str, dict] = {
 def main(argv: list[str]) -> int:
     """CLI：无参数校验内置样例；给路径则校验该 JSON 文件。"""
     if not argv:
-        failed = 0
-        for name, sample in {**SAMPLES, **SAMPLES_V11}.items():
-            try:
-                validate(sample)
-                print(f"[ok] {name} sample")
-            except ContractError as e:
-                failed += 1
-                print(f"[FAIL] {name} sample: {e}")
-        return 1 if failed else 0
+        return 1 if _validate_all_builtin() else 0
 
     path = Path(argv[0])
     if not path.exists():

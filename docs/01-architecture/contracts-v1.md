@@ -2,6 +2,7 @@
 
 > M1 唯一真理源。变更流程：本文档先行 → 代码跟进 → `tools/check_contracts.py` 契约测试补齐。
 > **v1.1（M2 增补，非破坏）**：detect 新增可选 `meas_type` / `frame` / `meas_cov` / `triggers`；`tracker_status` 枚举扩展 `"raw"`；track 新增可选 `geo`（WGS84）。字段缺省 = M1 语义不变，老消息零改动仍合法。
+> **v1.2（M3 增补，非破坏）**：新增消息类型 `hard`（边→云难例上报）/ `ota`（云→边模型下发）/ `ota_ack`（边→云应用回执）。缺省不发 = M1/M2 语义不变。
 > 所有时间戳一律 **UTC ISO-8601** 字符串（如 `2026-12-26T01:29:41.000Z`）。所有 ID 字符串化。坐标单位：像素（M1，图像坐标系）；M2 引入地理坐标（WGS84）。
 
 ## 1. 主题清单
@@ -12,6 +13,9 @@
 | `sf/{site}/cloud/track` | 云→屏 | 1 | 2 Hz 聚合 | 融合航迹点 |
 | `sf/{site}/cloud/alert` | 云→屏 | 1 | 事件驱动 | 威胁告警 |
 | `sf/{site}/cloud/heartbeat` | 云→屏 | 0 | 1 Hz | 云端心跳 |
+| `sf/{site}/edge/{sensor_id}/hard` | 边→云 | 1 | 事件驱动 | 难例上报（M3，联合推理闭环） |
+| `sf/{site}/cloud/ota` | 云→边 | 1 | 事件驱动 | 模型参数下发（M3） |
+| `sf/{site}/edge/{sensor_id}/ota_ack` | 边→云 | 1 | 事件驱动 | OTA 应用回执（M3） |
 
 `{site}` = 站点代号（M1 固定 `testbed`）；`{sensor_id}` = 传感器实例号。命名约定（v1.1）：
 `eo-ir-xx`（光电）/ `radar-xx`（雷达点迹）/ `acoustic-xx`（声学）/ `rf-xx`（频谱侦测）。
@@ -22,7 +26,7 @@
 ```json
 {
   "schema": "sf.v1",
-  "type": "detect | track | alert | heartbeat",
+  "type": "detect | track | alert | heartbeat | hard | ota | ota_ack",
   "site": "testbed",
   "source": "eo-ir-01",
   "ts": "2026-12-26T01:29:41.000Z",
@@ -173,12 +177,80 @@
 { "schema": "sf.v1", "type": "heartbeat", "site": "testbed", "source": "fusion-01", "ts": "...", "seq": 4321, "data": { "lag_ms": 12, "fps": 25 } }
 ```
 
+## 6a. hard 消息（边→云，M3）
+
+```json
+{
+  "schema": "sf.v1", "type": "hard", "site": "testbed", "source": "eo-ir-01",
+  "ts": "2026-12-26T01:29:41.000Z", "seq": 300,
+  "data": {
+    "frame_id": 402,
+    "frame_ts": "2026-12-26T01:29:41.000Z",
+    "trigger": "track-lost",
+    "coasting_tracks": 1,
+    "published_tracks": 0,
+    "detector_params": {"detect_sigma": 3.0, "min_area_px": 4}
+  }
+}
+```
+
+- `trigger`：`"track-lost"`（confirmed→coasting 转移，一次）| `"miss-streak"`
+  （coasting 持续期间周期性再上报，默认每 15 帧）。
+- `coasting_tracks` / `published_tracks`：上报时刻的边缘跟踪器状态快照。
+- `detector_params`：上报时检测器参数快照（云端聚合做参数寻优的起点）。
+- 语义：新息大（航迹丢失/持续丢检）的帧自动上报 → 云端聚合 → OTA 闭环。
+  hard 消息不携带帧像素（帧在数据集/边缘本地，云端按 frame_id 回查）。
+
+## 6b. ota 消息（云→边，M3）
+
+```json
+{
+  "schema": "sf.v1", "type": "ota", "site": "testbed", "source": "ota-01",
+  "ts": "2026-12-26T02:00:00.000Z", "seq": 12,
+  "data": {
+    "model_version": "m-2",
+    "params": {"detect_sigma": 2.4, "min_area_px": 4},
+    "rollout_pct": 100,
+    "hard_count": 13,
+    "training_note": "recall 0.10→0.77, far_tracks +0"
+  }
+}
+```
+
+- `model_version`：`m-{n}` 单调递增（云端 OtaManager 分配）。
+- `params`：检测器参数字典（键域 = BlobDetector 构造参数子集：
+  `detect_sigma` ∈ [1.5, 4.0]、`min_area_px` ∈ [2, 16]；未来 YOLO 换装后为
+  权重引用 + 预处理参数——契约层不变，params 键域演进记录在 TDD）。
+- `rollout_pct`：灰度比例（M3 POC 恒 100；100 之外的值留给 M4+ 灰度）。
+- `hard_count` / `training_note`：聚合依据摘要（可审计性）。
+
+## 6c. ota_ack 消息（边→云，M3）
+
+```json
+{
+  "schema": "sf.v1", "type": "ota_ack", "site": "testbed", "source": "eo-ir-01",
+  "ts": "2026-12-26T02:00:01.000Z", "seq": 305,
+  "data": {
+    "model_version": "m-2",
+    "applied": true,
+    "from_version": "m-1",
+    "frame_id": 410
+  }
+}
+```
+
+- `applied`：参数是否生效（参数域校验失败 → false，边缘继续用旧参数）。
+- `from_version`：切换前版本（版本审计链）。
+- 边缘把生效参数持久化到本地 state 目录；进程重启时加载并在启动后补发
+  `ota_ack`（`from_version` = 加载值，语义为「当前生效版本回执」）。
+
 ## 7. 契约测试
 
-`tools/check_contracts.py`：对四种消息各造样例 → JSON Schema 校验 + 字段语义检查（ts 格式、seq 单调、bbox 合法、level 枚举、advice 无执行指令关键词、v1.1 增补字段类型与取值域）。校验器本身被 `tests/test_contracts.py` 覆盖（含 v1.0 老消息向后兼容用例）。
+`tools/check_contracts.py`：对各消息类型造样例 → JSON Schema 校验 + 字段语义检查（ts 格式、seq 单调、bbox 合法、level 枚举、advice 无执行指令关键词、v1.1/v1.2 增补字段类型与取值域）。校验器本身被 `tests/test_contracts.py` 覆盖（含 v1.0 老消息向后兼容用例）。
 
 ## 8. 演进
 
 - v1.1（M2）：detect 增补 `meas_type` / `frame` / `meas_cov` / `triggers`（§3a）、`tracker_status` 扩展 `"raw"`、track 增补 `geo`（§4a）、`reason` 扩展 `"rf-emission"`。全部非破坏。
+- v1.2（M3）：新增 `hard` / `ota` / `ota_ack` 消息（§6a/§6b/§6c）+ 主题清单三项。非破坏。
 - v1.x：字段新增（非破坏）。
 - v2：破坏性变更（坐标系切 WGS84、cls 扩展）。

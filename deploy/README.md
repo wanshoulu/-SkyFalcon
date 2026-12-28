@@ -23,3 +23,15 @@ cd deploy && docker compose up -d --build
 
 依赖锁定见 `requirements-m1.txt`（paho-mqtt/fastapi/uvicorn/numpy，全部 MIT/BSD/EPL 类宽松许可）。
 mosquitto fallback 以 compose profile 隔离（ADR-001 / risk R05），M1 未启用。
+
+## M3：边云闭环相关
+
+- `sf-edge` 容器挂 `sf-edge-data` 卷（`SF_EDGE_STATE_DIR=/app/data`）：
+  断网 journal（`journal.jsonl`）与 OTA 参数（`params.json`）持久化于此，
+  容器重启不丢断网缓冲（零丢失口径的前提）。
+- `sf-cloud` 容器挂 `sf-cloud-data` 卷，OTA 状态 `SF_OTA_STATE=/app/data/ota_state.json`
+  持久化；`SF_OTA_HARD_MIN=3` 控制难例触发寻优门槛。
+- 云端 OTA 寻优需要 `SF_DATA_PREFIX` 指向可读场景（`_meta.json`/`_c*.npy`/`_truth.npy`）。
+  POC 演示：`docker cp data/scenario_m3_c0.npy ...` 或在容器内预渲染后设置；
+  未设置时 OTA 寻优禁用（detect 链路不受影响）——生产口径由 M4 野外数据接入。
+- 演示 OTA 全闭环（本机 pytest 口径）：`pytest tests/test_e2e_m3.py -q`。

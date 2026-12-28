@@ -1,4 +1,9 @@
-"""云端 MQTT 桥：订阅 sf/{site}/edge/+/detect，发布 cloud/* 主题。M1 实现。"""
+"""云端 MQTT 桥：订阅 edge→cloud 上行主题，发布 cloud/* 主题。
+
+M1：detect 消费 + track/alert/heartbeat 发布。
+M3 增补：订阅 hard（难例回传）与 ota_ack（回执）；publish_ota 下发。
+上行数据统一进同一 inbox 队列，由 cloud 主循环按 type 分发。
+"""
 
 from __future__ import annotations
 
@@ -12,9 +17,12 @@ from paho.mqtt.client import CallbackAPIVersion
 
 # 契约常量（contracts-v1 §1）
 SUB_DETECT = "sf/{site}/edge/+/detect"
+SUB_HARD = "sf/{site}/edge/+/hard"
+SUB_OTA_ACK = "sf/{site}/edge/+/ota_ack"
 PUB_TRACK = "sf/{site}/cloud/track"
 PUB_ALERT = "sf/{site}/cloud/alert"
 PUB_HEARTBEAT = "sf/{site}/cloud/heartbeat"
+PUB_OTA = "sf/{site}/cloud/ota"
 
 
 class CloudBus:
@@ -48,9 +56,14 @@ class CloudBus:
 
     def _on_connect(self, client: mqtt.Client, userdata: Any,
                     flags: Any, reason_code: Any, properties: Any = None) -> None:
-        topic = SUB_DETECT.format(site=self.site)
-        client.subscribe(topic, qos=1)
-        print(f"[cloud-bus] connected, subscribed {topic}")
+        site = self.site
+        topics = [
+            (SUB_DETECT.format(site=site), 1),
+            (SUB_HARD.format(site=site), 1),
+            (SUB_OTA_ACK.format(site=site), 1),
+        ]
+        client.subscribe(topics)
+        print(f"[cloud-bus] connected, subscribed {[t for t, _ in topics]}")
 
     def _on_message(self, client: mqtt.Client, userdata: Any,
                     msg: mqtt.MQTTMessage) -> None:
@@ -95,6 +108,14 @@ class CloudBus:
             "data": {"lag_ms": round(lag_ms, 1), "fps": round(fps, 1)},
         }
         self._publish(PUB_HEARTBEAT.format(site=self.site), envelope)
+
+    def publish_ota(self, ota_payload: dict[str, Any], ts: str) -> None:
+        envelope = {
+            "schema": "sf.v1", "type": "ota", "site": self.site,
+            "source": "fusion-01", "ts": ts, "seq": self._next_seq(),
+            "data": ota_payload,
+        }
+        self._publish(PUB_OTA.format(site=self.site), envelope)
 
     def _publish(self, topic: str, envelope: dict[str, Any]) -> None:
         self._client.publish(topic, json.dumps(envelope, ensure_ascii=False),

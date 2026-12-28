@@ -1,6 +1,7 @@
 """隼脑消息总线（MQTT 桥）。设计：docs/01-architecture/contracts-v1.md。
 
 M1 职责：连接 broker、发布 detect、订阅 track/alert。
+M3 职责：预构造 envelope 直发（journal 冲刷复用）+ seq 预分配。
 传输 paho-mqtt（MQTT 3.1.1）；QoS 契约：detect 1、track/alert 1、heartbeat 0。
 """
 
@@ -44,6 +45,21 @@ class Bus:
 
     def _publish(self, topic: str, payload: dict[str, Any], qos: int) -> None:
         self._cli.publish(topic, json.dumps(payload), qos=qos)
+
+    def publish_env(self, topic: str, env: dict[str, Any],
+                    qos: int = 1) -> bool:
+        """发布预构造 envelope（M3：journal 冲刷/detect 直发共用）。
+
+        返回 publish 是否受理（rc==0）；断链时 False → 调用方落 journal。
+        """
+        info = self._cli.publish(topic, json.dumps(env, ensure_ascii=False),
+                                 qos=qos)
+        return info.rc == mqtt.MQTT_ERR_SUCCESS
+
+    def next_seq(self) -> int:
+        """预分配单调递增 seq（供 main 直接构造 envelope 时复用）。"""
+        self._seq += 1
+        return self._seq
 
     # ---- detect（边→云，QoS1，每帧） ------------------------------------
 

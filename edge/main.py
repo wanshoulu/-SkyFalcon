@@ -1,18 +1,21 @@
-"""隼脑入口：串起回放→检测→跟踪→发布。
+"""隼脑入口：串起回放→检测→跟踪→发布。M3：+难例上报 +OTA +断网 journal。
 
 用法（M1）：
     python -m edge.main --data ../data/scenario_easy --speed 4
 
 环境变量（deploy/compose 用）：
     SF_BROKER_HOST / SF_BROKER_PORT / SF_REPLAY_SPEED / SF_DATA_PREFIX
+    SF_EDGE_STATE_DIR（M3：OTA 参数/journal 落盘目录，默认 edge/_state）
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import time
+from pathlib import Path
 
 logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(name)s %(levelname)s %(message)s")
@@ -22,9 +25,12 @@ log = logging.getLogger("edge.main")
 def run(data_prefix: str | None = None, broker_host: str | None = None,
         broker_port: int | None = None, replay_speed: float | None = None,
         sensor_id: str = "eo-ir-01", site: str = "testbed") -> None:
-    """M1：ReplaySource → BlobDetector → IoUTracker → MqttPublisher 循环。"""
+    """M1 管线 + M3 闭环：难例上报 / OTA / 断网 journal。"""
     from edge.detect.detector import BlobDetector
-    from edge.publish.mqtt_pub import MqttPublisher
+    from edge.journal import EdgeJournal
+    from edge.mqtt_bus import Bus
+    from edge.ota import OtaApplier
+    from edge.publish.mqtt_pub import TOPIC_TEMPLATE, build_detect_envelope
     from edge.source.replay import ChunkedReplaySource
     from edge.track.tracker import IoUTracker, TrackStatus
 
@@ -39,15 +45,92 @@ def run(data_prefix: str | None = None, broker_host: str | None = None,
     source = ChunkedReplaySource(prefix=data_prefix, replay_speed=speed)
     detector = BlobDetector()
     tracker = IoUTracker()
-    pub = MqttPublisher(host=host, port=port, site=site, sensor_id=sensor_id)
+    state_dir = Path(os.environ.get("SF_EDGE_STATE_DIR",
+                                    Path(__file__).parent / "_state"))
+    journal = EdgeJournal(state_dir)
+    bus = Bus(site=site, sensor_id=sensor_id, broker_host=host, port=port)
+
+    # ---- M3：OTA 应用器（参数生效 = 热重建检测器）--------------------------
+    def rebuild_detector(params: dict) -> None:
+        nonlocal detector
+        detector = BlobDetector(
+            detect_sigma=float(params.get("detect_sigma", 3.0)),
+            min_area_px=int(params.get("min_area_px", 4)))
+        log.info("OTA 生效: %s", params)
+
+    ota_applier = OtaApplier(state_dir=state_dir, sensor_id=sensor_id,
+                             apply_params=rebuild_detector,
+                             current_params=lambda: {
+                                 "detect_sigma": detector.detect_sigma,
+                                 "min_area_px": detector.min_area_px})
+
+    def publish_env(topic: str, env: dict, qos: int = 1) -> bool:
+        return bus.publish_env(topic, env, qos=qos)
+
+    def on_ota(client, userdata, msg):
+        try:
+            payload = json.loads(msg.payload.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return
+        if payload.get("type") != "ota":
+            return
+        ack_data = ota_applier.apply_ota(payload["data"])
+        if ack_data is not None:
+            publish_env(f"sf/{site}/edge/{sensor_id}/ota_ack",
+                        bus._envelope("ota_ack", ack_data), qos=1)
+            log.info("ota_ack 发出: %s", ack_data)
+
+    bus.subscribe(f"sf/{site}/cloud/ota", on_ota)
+
+    # 启动补发回执（重启后云端对账；从未收过 OTA 则跳过）
+    startup_ack = ota_applier.startup_ack_data()
+    if startup_ack is not None:
+        publish_env(f"sf/{site}/edge/{sensor_id}/ota_ack",
+                    bus._envelope("ota_ack", startup_ack), qos=1)
+        log.info("启动补发 ota_ack: %s", startup_ack)
+
+    # 断网 journal：恢复时冲刷积压（publish 走 bus 的同 topic）
+    n_flushed = journal.drain(publish_env)
+    if n_flushed:
+        log.info("journal 恢复冲刷 %d 条", n_flushed)
+
     log.info("edge 起流: %s @ %sx → %s:%s", data_prefix, speed, host, port)
 
     n_frames = 0
     n_dets = 0
+    miss_streak_n = 0  # M3：难例上报节拍（coasting 期间每 15 帧一次）
+    hard_seq = 0
     t0 = time.monotonic()
     for frame in source.frames():
         dets = detector.detect(frame.image)
         tracks = tracker.update(dets)
+        # ---- M3：难例上报（track-lost / miss-streak 触发）----------------
+        coasting = [t for t in tracks if t.status == TrackStatus.COASTING]
+        newly_lost = [t for t in coasting if t.coast_lost == 1]
+        if newly_lost or (coasting and miss_streak_n >= 15):
+            miss_streak_n = 0
+            hard_seq += 1
+            published = [t for t in tracks
+                         if t.status in (TrackStatus.CONFIRMED,
+                                         TrackStatus.COASTING)]
+            hard_env = {
+                "schema": "sf.v1", "type": "hard", "site": site,
+                "source": sensor_id, "ts": frame.ts, "seq": hard_seq,
+                "data": {
+                    "frame_id": frame.frame_id, "frame_ts": frame.ts,
+                    "trigger": "track-lost" if newly_lost else "miss-streak",
+                    "coasting_tracks": len(coasting),
+                    "published_tracks": len(published),
+                    "detector_params": {
+                        "detect_sigma": detector.detect_sigma,
+                        "min_area_px": detector.min_area_px},
+                },
+            }
+            publish_env(f"sf/{site}/edge/{sensor_id}/hard", hard_env, qos=1)
+        elif coasting:
+            miss_streak_n += 1
+        else:
+            miss_streak_n = 0
         payload = [
             {
                 "track_id": str(t.track_id),
@@ -59,15 +142,26 @@ def run(data_prefix: str | None = None, broker_host: str | None = None,
             for t in tracks
             if t.status in (TrackStatus.CONFIRMED, TrackStatus.COASTING)
         ]
-        pub.publish_frame(ts=frame.ts, frame_id=frame.frame_id,
-                          detections=payload)
+        # M3：detect 帧发布失败 → journal 落盘（断网缓冲，恢复时 drain）
+        env = build_detect_envelope(site, sensor_id, frame.ts,
+                                    bus.next_seq(), {
+            "frame_id": frame.frame_id,
+            "frame_ts": frame.ts,  # 契约 §3：数据集时间轴
+            "detections": payload,
+        })
+        if not publish_env(TOPIC_TEMPLATE.format(site=site,
+                                                 sensor_id=sensor_id),
+                           env, qos=1):
+            journal.record(env, TOPIC_TEMPLATE.format(site=site,
+                                                      sensor_id=sensor_id),
+                           qos=1)
         n_frames += 1
         n_dets += len(payload)
         if n_frames % 250 == 0:
             rate = n_frames / (time.monotonic() - t0)
             log.info("已发 %d 帧 (%.1f fps 墙钟), 活跃轨 %d",
                      n_frames, rate, len(payload))
-    pub.close()
+    bus.close()
     log.info("回放完成: %d 帧, %d 检测帧载荷, 用时 %.1fs",
              n_frames, n_dets, time.monotonic() - t0)
 

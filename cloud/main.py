@@ -1,4 +1,4 @@
-"""云巢入口：串起 bridge → fusion → threat → board。M1 实现。
+"""云巢入口：串起 bridge → fusion → threat → board + OTA。M1/M3 实现。
 
 架构（单进程，asyncio 主循环 + paho 回调线程）：
 
@@ -7,8 +7,9 @@
                                               ThreatAssessor
                                                      │
                                           track/alert 消息 ──> board.ingest
-                                                     │
-                                              CloudBus.publish_*
+                                                      │
+                                               CloudBus.publish_*
+  M3: hard/ota_ack ──> OtaManager ──> ota 下发（bus.publish_ota）
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from typing import Any
 
 from cloud.bridge.mqtt_sub import CloudBus
 from cloud.fusion.engine import FusedTrack, FusionEngine
+from cloud.ota_manager import OtaManager
 from cloud.threat.assess import (
     ADVICE_TEMPLATES,
     FORBIDDEN_ADVICE_KEYWORDS,
@@ -106,7 +108,7 @@ def _rf_reason(rf_ctx: dict[str, Any] | None, msg_epoch: float) -> tuple[str, st
 
 async def run(host: str = "127.0.0.1", port: int = 1883,
               site: str = "testbed", board_port: int = 8300) -> None:
-    """M1：MQTT 消费循环 + 融合 + 威胁 + 大屏服务（uvicorn）。"""
+    """M1/M3：MQTT 消费循环 + 融合 + 威胁 + 大屏 + OTA 闭环。"""
     import uvicorn
 
     from cloud.board import auth
@@ -118,7 +120,16 @@ async def run(host: str = "127.0.0.1", port: int = 1883,
     bus = CloudBus(host=host, port=port, site=site)
     fusion = FusionEngine()
     assessor = ThreatAssessor(core_points=CORE_POINTS)
+    ota = OtaManager(
+        data_prefix=os.environ.get("SF_DATA_PREFIX"),
+        hard_min=int(os.environ.get("SF_OTA_HARD_MIN", "3")),
+        false_track_tolerance=int(os.environ.get(
+            "SF_OTA_FALSE_TRACK_TOLERANCE", "2")),
+        min_gain_pp=float(os.environ.get("SF_OTA_MIN_GAIN_PP", "5.0")),
+        state_path=os.environ.get("SF_OTA_STATE"),
+    )
     app = create_app()
+    app.state.ota_snapshot = ota.snapshot  # board /api/ota 数据源
     ingest = app.state.ingest
 
     # 大屏先起（独立 task）
@@ -140,6 +151,7 @@ async def run(host: str = "127.0.0.1", port: int = 1883,
     last_msg_epoch: float | None = None
     session_no = 1
     rf_ctx: dict[str, Any] | None = None  # 最近 RF 触发上下文（alert 判据）
+    ota_task: asyncio.Task | None = None   # 聚合寻优任务（单飞）
 
     try:
         while True:
@@ -152,6 +164,20 @@ async def run(host: str = "127.0.0.1", port: int = 1883,
                 await asyncio.sleep(0)  # yield 给 server task
                 continue
             wall_now = time.monotonic()
+            if msg["type"] == "hard":
+                ota.record_hard(msg["data"])
+                # 难例计数后立即评估触发（不依赖后续 detect 帧——
+                # 纯 hard 流也闭环；detect 分支 continue 会让纯难例
+                # 场景的触发检查永远走不到）
+                if (ota.should_retrain() and
+                        (ota_task is None or ota_task.done())):
+                    ota.retraining = True
+                    ota_task = asyncio.create_task(
+                        _push_ota(ota, bus, _now_iso()))
+                continue
+            if msg["type"] == "ota_ack":
+                ota.record_ack(msg["data"])
+                continue
             if msg["type"] != "detect":
                 continue
             # 回放延迟口径（契约 §2a）：
@@ -222,16 +248,17 @@ async def run(host: str = "127.0.0.1", port: int = 1883,
             if (last_publish_epoch is None
                     or msg_epoch - last_publish_epoch >= 1.0 / TRACK_HZ):
                 last_publish_epoch = msg_epoch
-                ts = _now_iso()
+                push_ts = _now_iso()
+                publish_ts = push_ts
                 payloads = [
                     _track_payload(
                         t, _ts_iso_utc(t.last_update)
-                        if t.last_update is not None else ts)
+                        if t.last_update is not None else publish_ts)
                     for t in tracks]
-                bus.publish_track(payloads, ts)
+                bus.publish_track(payloads, push_ts)
                 for p in payloads:
                     await ingest({"schema": "sf.v1", "type": "track",
-                                  "ts": ts, "data": p}, replay_lag_ms)
+                                  "ts": push_ts, "data": p}, replay_lag_ms)
 
             # 1Hz 心跳
             if wall_now - last_heartbeat >= HEARTBEAT_S:
@@ -239,11 +266,31 @@ async def run(host: str = "127.0.0.1", port: int = 1883,
                 fps = n_frames / max(1e-9, wall_now - frames_t0)
                 bus.publish_heartbeat(replay_lag_ms, fps, _now_iso())
 
+            # M3 增量学习闭环：难例 → 云端聚合寻优（to_thread 隔离，
+            # 不阻塞检测流消费；单飞：上一轮未完成不重复触发）。
+            # hard 分支已有同款触发（纯难例流也闭环）；此处覆盖
+            # detect 流路径（难例计数早已越过门槛的常态场景）。
+            if (ota.should_retrain() and
+                    (ota_task is None or ota_task.done())):
+                ota.retraining = True
+                push_ts = _now_iso()
+
+                ota_task = asyncio.create_task(_push_ota(ota, bus, push_ts))
+
     finally:
         bus.stop()
         server.should_exit = True
         await asyncio.wait_for(server_task, timeout=5.0)
 
+
+async def _push_ota(ota: OtaManager, bus: CloudBus, push_ts: str) -> None:
+    """难例聚合 → 网格寻优（线程池隔离）→ OTA 下发。"""
+    result = await asyncio.to_thread(ota.retrain)
+    ota.retraining = False
+    if result is not None:
+        bus.publish_ota(result, push_ts)
+        print(f"[cloud] OTA {result['model_version']} pushed: "
+              f"{result['training_note']}")
 
 def main() -> None:
     host = os.environ.get("SF_BROKER_HOST", "127.0.0.1")
