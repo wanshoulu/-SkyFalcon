@@ -44,7 +44,10 @@ def run(data_prefix: str | None = None, broker_host: str | None = None,
 
     source = ChunkedReplaySource(prefix=data_prefix, replay_speed=speed)
     detector = BlobDetector()
-    tracker = IoUTracker()
+    # 静态杂波抑制：au410 实测 0.8 px/帧（recall 持平,假轨 -58%）;
+    # 合成场景默认 0（口径不变）。环境变量可覆盖（compose/测试）。
+    tracker = IoUTracker(min_confirm_speed_px=float(
+        os.environ.get("SF_MIN_CONFIRM_SPEED_PX", "0.0")))
     state_dir = Path(os.environ.get("SF_EDGE_STATE_DIR",
                                     Path(__file__).parent / "_state"))
     journal = EdgeJournal(state_dir)
@@ -56,6 +59,9 @@ def run(data_prefix: str | None = None, broker_host: str | None = None,
         detector = BlobDetector(
             detect_sigma=float(params.get("detect_sigma", 3.0)),
             min_area_px=int(params.get("min_area_px", 4)))
+        # 杂波抑制门限 OTA 可下发（0 = 关闭）
+        tracker.min_confirm_speed_px = float(
+            params.get("min_confirm_speed_px", 0.0))
         log.info("OTA 生效: %s", params)
 
     ota_applier = OtaApplier(state_dir=state_dir, sensor_id=sensor_id,

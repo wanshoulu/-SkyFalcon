@@ -25,6 +25,8 @@ class TrackedTarget:
     status: TrackStatus = TrackStatus.TENTATIVE
     hits: int = 0
     coast_lost: int = 0
+    _birth_cx: float = 0.0
+    _birth_cy: float = 0.0
     _last_bbox: tuple[float, float, float, float] = field(
         default=(0.0, 0.0, 0.0, 0.0), repr=False)
     _frame_matched: bool = field(default=False, repr=False)
@@ -54,13 +56,26 @@ class IoUTracker:
     参数（edge-pipeline.md §3）：iou_match=0.3 / confirm_frames=3 / coast_frames=8。
     关联兜底：IoU 阈值未达但中心距离 < bbox 对角线 60% 的对子
     允许参与（低速小目标 IoU 塌陷问题——12px bbox 5px/帧 IoU 仅 0.26）。
+    min_confirm_speed_px（au410 校准 0.8）：静态杂波抑制——热斑群是
+    持续静止亮源，帧数门槛拦不住；确认时要求「出生以来平均速度」
+    （净位移/帧数）达标。用净位移平均而非 EMA 瞬时速度：EMA 有收敛
+    滞后（航迹断链重开后慢速相持续不确认，144550 段 continuity
+    80%→73%）；净位移对 iid 质心抖动自抵消（平均速度 σ/√n 随时间
+    衰减），对匀速目标无启动滞后（第 1 帧起即等于真实速度）。
     """
 
     def __init__(self, iou_match: float = 0.3, confirm_frames: int = 3,
-                 coast_frames: int = 8) -> None:
+                 coast_frames: int = 8,
+                 min_confirm_speed_px: float = 0.0) -> None:
         self.iou_match = iou_match
         self.confirm_frames = confirm_frames
         self.coast_frames = coast_frames
+        # 静态杂波抑制（au410 实测）：热斑群是持续静止/近静止亮源，
+        # confirm_frames 帧数门槛拦不住（存活任意久）。确认时要求
+        # 出生以来平均速度（净位移/帧数）≥ min_confirm_speed_px
+        # （px/帧）。0 = 关闭（合成场景口径不变；au410 实测
+        # UAV ≈ 1-6 px/帧，静态杂波 < 0.2）。
+        self.min_confirm_speed_px = min_confirm_speed_px
         self._next_id = 1
         self._tracks: list[TrackedTarget] = []
         self._last_dxy: dict[int, tuple[float, float]] = {}
@@ -121,7 +136,16 @@ class IoUTracker:
             t.coast_lost = 0
             t._frame_matched = True
             if t.status == TrackStatus.TENTATIVE and t.hits >= self.confirm_frames:
-                t.status = TrackStatus.CONFIRMED
+                # 出生以来平均速度（净位移/帧数）：无 EMA 启动滞后，
+                # iid 质心抖动自抵消（σ/√n 衰减）
+                n = t.hits - 1  # 帧对数
+                dx = (t.bbox[0] + t.bbox[2] / 2) - t._birth_cx
+                dy = (t.bbox[1] + t.bbox[3] / 2) - t._birth_cy
+                spd = (dx * dx + dy * dy) ** 0.5 / max(n, 1)
+                if spd >= self.min_confirm_speed_px:
+                    t.status = TrackStatus.CONFIRMED
+                # 静态杂波：hits 够但速度不足 → 留在 TENTATIVE（下帧
+                # 未匹配即删;持续匹配也不确认,不上大屏)
             elif t.status == TrackStatus.COASTING:
                 t.status = (TrackStatus.CONFIRMED if t.hits >= self.confirm_frames
                             else TrackStatus.COASTING)
@@ -132,7 +156,9 @@ class IoUTracker:
                 continue
             self._tracks.append(TrackedTarget(
                 track_id=self._next_id, bbox=d.bbox,
-                status=TrackStatus.TENTATIVE, hits=1))
+                status=TrackStatus.TENTATIVE, hits=1,
+                _birth_cx=d.bbox[0] + d.bbox[2] / 2,
+                _birth_cy=d.bbox[1] + d.bbox[3] / 2))
             self._next_id += 1
 
         # ---- 4. 未匹配航迹 coast → 删除 ----

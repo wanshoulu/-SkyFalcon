@@ -3,7 +3,8 @@
 设计：docs/01-architecture/contracts-v1.md §6b/§6c；
 实现口径：docs/02-tech-design/m3-edge-cloud-loop.md §4。
 
-- 参数域：detect_sigma ∈ [1.5, 4.0]、min_area_px ∈ [2, 16]（契约 §6b）。
+- 参数域：detect_sigma ∈ [1.5, 4.0]、min_area_px ∈ [2, 16]、
+  min_confirm_speed_px ∈ [0, 2.0]（契约 §6b）。
   域外 → applied=false 回执，边缘继续用旧参数。
 - 持久化：SF_EDGE_STATE_DIR/params.json（model_version + params）；
   进程重启加载并在启动后补发 ota_ack（from_version = 加载值）。
@@ -26,6 +27,7 @@ log = logging.getLogger(__name__)
 # 由此处复制时保持同步，契约测试覆盖两侧）
 SIGMA_RANGE = (1.5, 4.0)
 MIN_AREA_RANGE = (2, 16)
+SPEED_GATE_RANGE = (0.0, 2.0)
 
 
 def version_no(model_version: str) -> int:
@@ -81,7 +83,8 @@ class OtaApplier:
     def validate_params(params: dict[str, Any]) -> bool:
         """契约 §6b 参数域校验（纯函数，可测）。"""
         for key in params:
-            if key not in ("detect_sigma", "min_area_px"):
+            if key not in ("detect_sigma", "min_area_px",
+                           "min_confirm_speed_px"):
                 return False
         if "detect_sigma" in params:
             v = params["detect_sigma"]
@@ -92,6 +95,11 @@ class OtaApplier:
             v = params["min_area_px"]
             if not isinstance(v, int) or not (
                     MIN_AREA_RANGE[0] <= v <= MIN_AREA_RANGE[1]):
+                return False
+        if "min_confirm_speed_px" in params:
+            v = params["min_confirm_speed_px"]
+            if not isinstance(v, (int, float)) or not (
+                    SPEED_GATE_RANGE[0] <= v <= SPEED_GATE_RANGE[1]):
                 return False
         return True
 

@@ -46,14 +46,16 @@ def _fake_prefix(tmp_path, recall_by_sigma: dict[float, float]) -> str:
 def fake_eval(monkeypatch):
     """把 evaluate_params_on_scenario 换成可编程假实现。
 
-    用法：fake_eval[(3.0, 4)] = {...}（键 = (sigma, min_area_px)）
+    用法：fake_eval[(3.0, 4, 0.0)] = {...}
+    （键 = (sigma, min_area_px, min_confirm_speed_px)）
     未配置的参数集 → 默认 {recall: 0.0, false_tracks: 0.0}。
     """
     table: dict[tuple, dict] = {}
 
     def fake(data_prefix: str, params: dict) -> dict:
         key = (round(float(params["detect_sigma"]), 2),
-               int(params["min_area_px"]))
+               int(params["min_area_px"]),
+               round(float(params.get("min_confirm_speed_px", 0.0)), 2))
         return dict(table.get(key, {"recall": 0.0, "false_tracks": 0.0}))
 
     monkeypatch.setattr("cloud.ota_manager.evaluate_params_on_scenario", fake)
@@ -66,10 +68,11 @@ def dim_eval(fake_eval):
 
     与 data/probe_e2e_m3.py 实测方向一致（k=2.2/1.8 显著优于 3.0）。
     """
-    fake_eval[(3.0, 4)] = {"recall": 0.5, "false_tracks": 0.0}
-    fake_eval[(2.6, 4)] = {"recall": 0.5, "false_tracks": 0.0}
-    fake_eval[(2.2, 4)] = {"recall": 0.9, "false_tracks": 0.0}
-    fake_eval[(1.8, 4)] = {"recall": 0.9, "false_tracks": 0.0}
+    fake_eval[(3.0, 4, 0.0)] = {"recall": 0.5, "false_tracks": 0.0}
+    fake_eval[(3.0, 4, 0.8)] = {"recall": 0.5, "false_tracks": 0.0}
+    fake_eval[(2.6, 4, 0.0)] = {"recall": 0.5, "false_tracks": 0.0}
+    fake_eval[(2.2, 4, 0.0)] = {"recall": 0.9, "false_tracks": 0.0}
+    fake_eval[(1.8, 4, 0.0)] = {"recall": 0.9, "false_tracks": 0.0}
     return fake_eval
 
 
@@ -124,15 +127,18 @@ def test_retrain_consumes_batch_even_without_gain(tmp_path, dim_eval):
     assert r is None  # 增益 40pp < 50pp 门槛
     assert ota.hard_count == 0  # 已消费
     assert ota.should_retrain() is False
+    # 网格扩展的 0.8 候选（3.0+speed gate）默认 0.5 recall 也无增益
+    # （dim_eval 未配置 (3.0,4,0.8) → 0.0，仍被消费不触发）
 
 
 def test_retrain_no_candidate_below_false_track_tolerance(tmp_path, dim_eval):
     """假航迹超容差的候选被排除；全部超容差 → None。"""
     ota = _mk_ota(tmp_path, hard_min=1, false_track_tolerance=0)
-    dim_eval[(3.0, 4)] = {"recall": 0.5, "false_tracks": 0.0}
-    dim_eval[(2.2, 4)] = {"recall": 0.9, "false_tracks": 2.0}
-    dim_eval[(2.6, 4)] = {"recall": 0.5, "false_tracks": 2.0}
-    dim_eval[(1.8, 4)] = {"recall": 0.9, "false_tracks": 2.0}
+    dim_eval[(3.0, 4, 0.0)] = {"recall": 0.5, "false_tracks": 0.0}
+    dim_eval[(2.2, 4, 0.0)] = {"recall": 0.9, "false_tracks": 2.0}
+    dim_eval[(2.6, 4, 0.0)] = {"recall": 0.5, "false_tracks": 2.0}
+    dim_eval[(1.8, 4, 0.0)] = {"recall": 0.9, "false_tracks": 2.0}
+    dim_eval[(3.0, 4, 0.8)] = {"recall": 0.5, "false_tracks": 0.0}
     ota.record_hard({})
     r = ota.retrain()
     assert r is None
@@ -161,7 +167,7 @@ def test_version_monotonic_across_rounds(tmp_path, dim_eval):
     r1 = ota.retrain()
     assert r1["model_version"] == "m-2"
     # 场景翻新：2.2 也变差 → 云端可再推 1.8（网格内再寻优）
-    dim_eval[(1.8, 4)] = {"recall": 0.99, "false_tracks": 0.0}
+    dim_eval[(1.8, 4, 0.0)] = {"recall": 0.99, "false_tracks": 0.0}
     ota.record_hard({})
     r2 = ota.retrain()
     assert r2["model_version"] == "m-3"
@@ -178,7 +184,7 @@ def test_state_persistence_roundtrip(tmp_path, dim_eval):
     assert ota2.version_no == 2
     assert ota2.deployed["detect_sigma"] == 2.2
     # 恢复后再推 → m-3（不是 m-2 重复）
-    dim_eval[(1.8, 4)] = {"recall": 0.99, "false_tracks": 0.0}
+    dim_eval[(1.8, 4, 0.0)] = {"recall": 0.99, "false_tracks": 0.0}
     ota2.record_hard({})
     r2 = ota2.retrain()
     assert r2["model_version"] == "m-3"

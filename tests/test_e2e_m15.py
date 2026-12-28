@@ -131,6 +131,8 @@ def test_e2e_m15_real_dataset(stack, tmp_path):
     edge_state = tmp_path / "edge_state"
     env = dict(os.environ, SF_BROKER_PORT=BROKER_PORT,
                SF_EDGE_STATE_DIR=str(edge_state),
+               # 静态杂波抑制（au410 校准 0.8 px/帧：假轨 -58%,recall 持平）
+               SF_MIN_CONFIRM_SPEED_PX="0.8",
                PYTHONIOENCODING="utf-8")
     edge = subprocess.Popen(
         [sys.executable, "-X", "utf8", "-m", "edge.main",

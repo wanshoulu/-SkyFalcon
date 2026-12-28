@@ -21,6 +21,16 @@ eng.on_detect(msg)      # detect 消息（契约 §3）
 eng.publish_tracks(bus) # 聚合发布（2Hz 节拍由调用方驱动）
 ```
 
+## 大屏演示（一键）
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\demo_board.ps1
+# 停止: powershell -ExecutionPolicy Bypass -File tools\demo_board_stop.ps1
+```
+
+起 broker + cloud + 大屏 + edge 循环回放（真实 au410 IR 段）并自动打开浏览器
+`http://127.0.0.1:8300/`。`SF_AUTH=off` 演示旁路登录；compose/生产栈默认 on。
+
 ## 注意
 
 - OOSM（乱序后到）：直接丢弃 stale 消息，融合器以预测推演

@@ -33,10 +33,20 @@ ReplaySource ──帧(t)──▶ Detector ──bbox列表──▶ IoUTracker
 - 算法：IoU + 速度预测关联（ByteTrack 思想的极简实现，避免 AGPL 依赖）：
   1. 每航迹 Kalman-lite（匀速模型）预测下一帧 bbox；
   2. 检测与预测 IoU 贪心匹配（IoU>0.3）；
-  3. 未匹配检测 → tentative 航迹（连续 3 帧命中 → confirmed）；
+  3. 未匹配检测 → tentative 航迹（连续 3 帧命中且出生以来平均速度
+     ≥ `min_confirm_speed_px` → confirmed；速度门限 0 = 关闭）；
   4. 未匹配航迹 → coasting（预测外推，>8 帧 → 删除）。
 - 状态机：`tentative → confirmed → coasting → (deleted)`。
 - 输出：每帧每目标 `{track_id, bbox, conf, tracker_status}`。
+
+速度门限语义（au410 实测驱动的 v1.3）：确认判据用「出生以来平均
+速度」（净位移/帧数），不是 EMA 瞬时速度。原因：EMA 有收敛滞后，
+航迹断链重开（detection miss → coast → 新 tentative 轨）后进入慢速
+相时，EMA 从 0 收敛、持续低于门限 → 该相全程不发布（144550 段
+e2e continuity 80%→73%）。净位移平均：匀速目标第 1 帧起即等于真实
+速度（无滞后）；iid 质心抖动自抵消（平均速度 σ/√n 随时间衰减），
+静态杂波（持续静止亮源）任意多帧都不确认。五段实测（gate 0.8）：
+false_tracks 640→141（-78%），continuity 持平（仅 200510 -0.4pp）。
 
 ### 2.4 Publisher（`edge/publish/mqtt_pub.py`）
 
@@ -52,6 +62,7 @@ ReplaySource ──帧(t)──▶ Detector ──bbox列表──▶ IoUTracker
 | IOU_MATCH | 0.3 | 中 | 关联门槛 |
 | CONFIRM_FRAMES | 3 | 中 | tentative→confirmed |
 | COAST_FRAMES | 8 | 高 | 航迹删除延迟（漏检容忍） |
+| MIN_CONFIRM_SPEED_PX | 0（合成）/ 0.8（au410） | 高 | 静态杂波抑制：确认时出生以来平均速度门槛 |
 
 ## 4. 失效模式
 

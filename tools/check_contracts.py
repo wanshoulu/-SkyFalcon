@@ -34,6 +34,7 @@ RF_POWER_DBM = (-20.0, 40.0)
 HARD_TRIGGERS = ("track-lost", "miss-streak")
 OTA_SIGMA_RANGE = (1.5, 4.0)
 OTA_MIN_AREA_RANGE = (2, 16)
+OTA_SPEED_GATE_RANGE = (0.0, 2.0)
 
 TS_PATTERN = re.compile(
     r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$"
@@ -232,7 +233,8 @@ def check_hard(msg: dict) -> None:
 def _check_detector_params(params: dict, where: str) -> None:
     """detect 参数快照/OTA 下发共用的参数域校验（§6a/§6b）。"""
     for key in params:
-        if key not in ("detect_sigma", "min_area_px"):
+        if key not in ("detect_sigma", "min_area_px",
+                       "min_confirm_speed_px"):
             raise ContractError(f"{where}: unknown detector param '{key}'")
     if "detect_sigma" in params:
         v = params["detect_sigma"]
@@ -244,6 +246,12 @@ def _check_detector_params(params: dict, where: str) -> None:
         if not isinstance(v, int) or not (
                 OTA_MIN_AREA_RANGE[0] <= v <= OTA_MIN_AREA_RANGE[1]):
             raise ContractError(f"{where}: min_area_px out of {OTA_MIN_AREA_RANGE}")
+    if "min_confirm_speed_px" in params:
+        v = params["min_confirm_speed_px"]
+        if not isinstance(v, (int, float)) or not (
+                OTA_SPEED_GATE_RANGE[0] <= v <= OTA_SPEED_GATE_RANGE[1]):
+            raise ContractError(
+                f"{where}: min_confirm_speed_px out of {OTA_SPEED_GATE_RANGE}")
 
 
 def check_ota(msg: dict) -> None:

@@ -82,6 +82,29 @@ def test_ingest_updates_situation() -> None:
         assert al[0]["level"] == "high"
 
 
+def test_ingest_reaps_stale_tracks() -> None:
+    """fusion 删除的航迹不再发布 → 大屏惰性收割（防跨轮鬼影累积）。"""
+    def _msg(tid: str, last_update: str) -> dict:
+        return {"type": "track", "data": {
+            "track_id": tid,
+            "state": {"x": 100.0, "y": 200.0, "vx": 3.0, "vy": 1.5},
+            "quality": 0.5, "last_update": last_update,
+            "hits": 5, "sensor_ids": ["eo-ir-01"]}}
+
+    with TestClient(create_app()) as c2:
+        loop = asyncio.get_event_loop()
+        # T1 新消息（基准 now）；T2/T3 旧消息（last_update 早 10s → stale）
+        loop.run_until_complete(c2.app.state.ingest(
+            _msg("T2", "2026-01-01T00:00:00.000Z"), 1.0))
+        loop.run_until_complete(c2.app.state.ingest(
+            _msg("T3", "2026-01-01T00:00:00.500Z"), 1.0))
+        loop.run_until_complete(c2.app.state.ingest(
+            _msg("T1", "2026-01-01T00:00:10.000Z"), 1.0))
+        sit = c2.get("/api/situation").json()
+        ids = {t["track_id"] for t in sit["tracks"]}
+        assert ids == {"T1"}, f"stale 未收割: {ids}"
+
+
 def test_sse_stream_delivers_track_and_alert() -> None:
     """SSE 流：真实 uvicorn 进程 + lifespan 注入 + urllib 读流。
 

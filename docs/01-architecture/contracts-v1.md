@@ -218,8 +218,11 @@
 ```
 
 - `model_version`：`m-{n}` 单调递增（云端 OtaManager 分配）。
-- `params`：检测器参数字典（键域 = BlobDetector 构造参数子集：
-  `detect_sigma` ∈ [1.5, 4.0]、`min_area_px` ∈ [2, 16]；未来 YOLO 换装后为
+- `params`：检测器参数字典（键域 = BlobDetector/IoUTracker 构造参数子集：
+  `detect_sigma` ∈ [1.5, 4.0]、`min_area_px` ∈ [2, 16]、
+  `min_confirm_speed_px` ∈ [0, 2.0]（v1.3：静态杂波抑制速度门限，
+  px/帧——确认时要求「出生以来平均速度」（净位移/帧数，见 TDD §2.3），
+  au410 校准 0.8；0 = 关闭——合成场景默认）；未来 YOLO 换装后为
   权重引用 + 预处理参数——契约层不变，params 键域演进记录在 TDD）。
 - `rollout_pct`：灰度比例（M3 POC 恒 100；100 之外的值留给 M4+ 灰度）。
 - `hard_count` / `training_note`：聚合依据摘要（可审计性）。
@@ -252,5 +255,6 @@
 
 - v1.1（M2）：detect 增补 `meas_type` / `frame` / `meas_cov` / `triggers`（§3a）、`tracker_status` 扩展 `"raw"`、track 增补 `geo`（§4a）、`reason` 扩展 `"rf-emission"`。全部非破坏。
 - v1.2（M3）：新增 `hard` / `ota` / `ota_ack` 消息（§6a/§6b/§6c）+ 主题清单三项。非破坏。
+- v1.3（M1.5 优化）：`params` 键域增补 `min_confirm_speed_px`（§6b）——静态杂波抑制速度门限。非破坏。
 - v1.x：字段新增（非破坏）。
 - v2：破坏性变更（坐标系切 WGS84、cls 扩展）。

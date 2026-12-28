@@ -33,8 +33,12 @@ from typing import Any
 
 log = logging.getLogger(__name__)
 
-# 参数候选网格（M3 POC：检测灵敏度单一维度；网格扩展记录在 TDD §5）
+# 参数候选网格（M3 POC：检测灵敏度单一维度；网格扩展记录在 TDD §5）。
+# min_confirm_speed_px（au410 校准）：静态杂波抑制速度门限 0.8 px/帧
+# （五段实测 recall 持平 0.968、假轨 135→56 条 -58%）。合成场景默认 0
+# （无静态热斑，行为不变）——真实段网格候选显式带 0.8。
 CANDIDATE_GRID: list[dict[str, Any]] = [
+    {"detect_sigma": 3.0, "min_area_px": 4, "min_confirm_speed_px": 0.8},
     {"detect_sigma": 3.0, "min_area_px": 4},
     {"detect_sigma": 2.6, "min_area_px": 4},
     {"detect_sigma": 2.2, "min_area_px": 4},
@@ -71,7 +75,8 @@ def evaluate_params_on_scenario(data_prefix: str,
     n_frames, fps = meta["n_frames"], meta["fps"]
     det = BlobDetector(detect_sigma=float(params.get("detect_sigma", 3.0)),
                        min_area_px=int(params.get("min_area_px", 4)))
-    trk = IoUTracker()
+    trk = IoUTracker(min_confirm_speed_px=float(
+        params.get("min_confirm_speed_px", 0.0)))
 
     hit = tot = 0
     track_ever_matched: dict[int, bool] = {}

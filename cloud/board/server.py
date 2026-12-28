@@ -23,6 +23,7 @@ from cloud.board import auth
 RING_BUFFER_SECONDS = 30  # 新连接补放历史窗口（board.md §4）
 STALE_FADE_S = 2.0        # last_update 超时淡化
 STALE_REMOVE_S = 5.0      # 超时移除
+TRACK_STALE_S = 3.0       # ingest 惰性收割阈值（数据集时间轴秒）
 
 
 def build_stats(lag_samples: list[float]) -> dict[str, float]:
@@ -99,10 +100,25 @@ def create_app() -> FastAPI:
         return {"user": user, "auth_enabled": auth_enabled}
 
     async def ingest(msg: dict[str, Any], lag_ms: float) -> None:
-        """云端主循环调用：消息入大屏。"""
+        """云端主循环调用：消息入大屏。
+
+        航迹消亡（v0.2 修复）：fusion 按 delete_after_s 删除的航迹不再
+        发布 → 大屏 last_update 停在旧值。此处按 stale 阈值（3s 数据集
+        时间轴 ≈ 2×delete_after_s+1）惰性收割：ingest track 时同步清掉
+        过期航迹——不动 SSE 协议（消费端容忍），只保证 /api/situation
+        与画布不积压死航迹（跨回放轮累积 → 千级鬼影）。
+        """
         async with lock:
             if msg["type"] == "track":
                 state["tracks"][msg["data"]["track_id"]] = msg["data"]
+                # 惰性收割：以本条消息的 last_update 为「现在」基准
+                now_ep = _ts_epoch(msg["data"].get("last_update", ""))
+                if now_ep is not None:
+                    for tid in list(state["tracks"]):
+                        te = _ts_epoch(
+                            state["tracks"][tid].get("last_update", ""))
+                        if te is None or now_ep - te > TRACK_STALE_S:
+                            del state["tracks"][tid]
             elif msg["type"] == "alert":
                 state["alerts"].append(msg["data"])
             state["lag_samples"].append(lag_ms)
@@ -131,9 +147,12 @@ def create_app() -> FastAPI:
         return snapshot()
 
     async def reset_lag() -> None:
-        """新回放会话：清 lag 样本（跨会话混合会污染 P95 口径）。"""
+        """新回放会话：清 lag 样本与航迹（跨会话混合会污染 P95 口径，
+        且旧轮航迹 last_update 停在老时间轴——新轮时间跳回起点后
+        时间差为负，惰性收割永不触发 → 鬼影跨轮累积）。"""
         async with lock:
             state["lag_samples"].clear()
+            state["tracks"].clear()
 
     app.state.reset_lag = reset_lag
 
@@ -202,3 +221,13 @@ def _now_iso() -> str:
     from datetime import UTC, datetime
     t = datetime.now(UTC)
     return t.strftime("%Y-%m-%dT%H:%M:%S.") + f"{t.microsecond // 1000:03d}Z"
+
+
+def _ts_epoch(ts: str) -> float | None:
+    """track payload last_update（契约 §4 ISO-8601）→ epoch 秒；坏值 None。"""
+    from datetime import datetime
+    try:
+        return datetime.fromisoformat(
+            ts.replace("Z", "+00:00")).timestamp()
+    except (ValueError, AttributeError):
+        return None

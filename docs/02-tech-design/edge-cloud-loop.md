@@ -32,7 +32,8 @@
 ### 2.2 云端寻优（cloud/ota_manager.py）
 
 - 触发：`hard_count ≥ hard_min` 且无在飞 retrain（单飞，防重入）；
-- 候选：`CANDIDATE_GRID = [(σ, min_blob) × 4 组]`（detect 阈值与最小连通域）；
+- 候选：`CANDIDATE_GRID`（detect 阈值 × 最小连通域 × 静态杂波速度门限，
+  v1.3 起含 `min_confirm_speed_px` 维度，契约 §6b）；
 - 评估：`evaluate_params_on_scenario`——在 `SF_DATA_PREFIX` 场景上离线回放（渲染帧→检测→recall/false_tracks），**评估基线是当前已部署参数**，非网格首项；
 - 防降级三门槛：`recall 提升幅度 ≥ min_gain_pp`、`false_tracks ≤ false_track_tolerance`、否则保持现网；批次消费后清零（无增益也消费，防难例堆积永不触发）；
 - 场景不可读/评估异常：返回 None，批次保留，下轮重试。
@@ -41,7 +42,8 @@
 
 - OtaApplier 订阅 `sf/{site}/cloud/ota`；收到后：
   1. `params.json` 原子写（`mkdir -p` 状态目录——诊断教训：目录不存在时写盘异常被 paho 回调吞掉，ack 永不发出）；
-  2. 检测器参数热切换（`DETECT_SIGMA`/`MIN_BLOB_AREA`），不重启进程；
+  2. 检测器参数热切换（`DETECT_SIGMA`/`MIN_BLOB_AREA`/`MIN_CONFIRM_SPEED_PX`，
+     v1.3：tracker 速度门限随 OTA 生效），不重启进程；
   3. 回 `ota_ack`（含 version + applied epoch）。
 
 ### 2.4 断网自治（edge/journal.py）

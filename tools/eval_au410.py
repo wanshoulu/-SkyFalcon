@@ -28,7 +28,8 @@ from sim.prerender import CHUNK_FRAMES  # noqa: E402
 
 
 def run_pipeline(prefix: Path, detect_sigma: float = 3.0,
-                 min_area_px: int = 4, tol_px: float = 20.0) -> dict:
+                 min_area_px: int = 4, tol_px: float = 20.0,
+                 min_confirm_speed_px: float = 0.0) -> dict:
     """在单个场景上跑检测→跟踪,返回连续率(Pd@R 口径) + false-track 统计。
 
     false_track:输出航迹在容差内从未命中任何真值点的航迹(纯杂波轨)。
@@ -38,7 +39,7 @@ def run_pipeline(prefix: Path, detect_sigma: float = 3.0,
     meta = json.loads((prefix.parent / (stem + "_meta.json")).read_text("utf-8"))
     truth = np.load(prefix.parent / (stem + "_truth.npy"))
     det = BlobDetector(detect_sigma=detect_sigma, min_area_px=min_area_px)
-    trk = IoUTracker()
+    trk = IoUTracker(min_confirm_speed_px=min_confirm_speed_px)
 
     tracks_out: dict[str, list[tuple[int, float, float]]] = {}
     for fi in range(meta["n_frames"]):
@@ -76,7 +77,9 @@ def run_pipeline(prefix: Path, detect_sigma: float = 3.0,
     return {
         "prefix": str(prefix),
         "segment": meta.get("segment", stem),
-        "params": {"detect_sigma": detect_sigma, "min_area_px": min_area_px},
+        "params": {"detect_sigma": detect_sigma,
+                   "min_area_px": min_area_px,
+                   "min_confirm_speed_px": min_confirm_speed_px},
         "n_frames": meta["n_frames"],
         "presence": int(truth[:, :, 2].sum()),
         "continuity": cont["overall"],
@@ -96,12 +99,15 @@ def main() -> int:
                     help="BlobDetector z 分数阈值(标定基线 2.2)")
     ap.add_argument("--min-area-px", type=int, default=4,
                     help="最小连通域面积")
+    ap.add_argument("--min-confirm-speed-px", type=float, default=0.0,
+                    help="静态杂波抑制速度门限(px/帧,au410 校准 0.8)")
     args = ap.parse_args()
 
     results = []
     for p in args.prefixes:
         r = run_pipeline(p, detect_sigma=args.detect_sigma,
-                         min_area_px=args.min_area_px)
+                         min_area_px=args.min_area_px,
+                         min_confirm_speed_px=args.min_confirm_speed_px)
         print(json.dumps(r, ensure_ascii=False))
         results.append(r)
 
