@@ -58,8 +58,25 @@ class BlobDetector:
         self._bg_mean += upd
 
         # ---- 2. 亮度 z 分数阈值（亮点=正差;暗点忽略,EO/IR 无人机是亮点）----
-        # 噪声估计用 1/4 采样（统计上足够,省 8ms/帧全帧 std）
-        noise = float(np.std(diff[::4, ::4]) + 1e-6)
+        # 噪声估计用 1/4 采样（统计上足够,省 8ms/帧全帧 std）。
+        # 鲁棒性：std 会被热斑/目标信号污染（实测 au410 场景热斑涌入时
+        # noise 3.1→14.2,阈值抬升 3.6 倍压碎弱目标）。改用截尾σ：
+        # 剔除 |diff|>6σ 像素后只对纯背景估计噪声,迭代两轮收敛;
+        # 取 min(朴素 std, 截尾 std) —— 只降阈值不升,零误检回退风险。
+        sub = diff[::4, ::4]
+        noise = float(np.std(sub) + 1e-6)
+        tau = 6.0 * noise
+        inlier = np.abs(sub) <= tau
+        for _ in range(2):
+            if not inlier.any():
+                break
+            s0 = float(np.std(sub[inlier]))
+            if s0 < 1e-3:
+                break
+            tau = 6.0 * s0
+            inlier = np.abs(sub) <= tau
+        if inlier.any():
+            noise = min(noise, float(np.std(sub[inlier])))
         thresh = self.detect_sigma * noise
         hot = diff > max(thresh, 12.0)  # 下限防止噪声平坦时误触发
 

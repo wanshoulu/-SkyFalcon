@@ -80,12 +80,12 @@ def test_meas_r_prefers_meas_cov() -> None:
 
 
 def test_meas_r_eo_area_driven() -> None:
-    # 20×20 → σ = 1 + 40/20 = 3 → R = 9（M1 等价）
-    assert _meas_r(_bbox_det(0, 0, 20.0, 20.0)) == (9.0, 9.0)
-    # 10×10 → σ = 1 + 4 = 5 → R = 25
-    assert _meas_r(_bbox_det(0, 0, 10.0, 10.0)) == (25.0, 25.0)
-    # 40×40 → σ = 1 + 1 = 2 → R = 4
-    assert _meas_r(_bbox_det(0, 0, 40.0, 40.0)) == (4.0, 4.0)
+    # 20×20 → σ = 3 + 60/20 = 6 → R = 36（fusion.md §11 au410 校准）
+    assert _meas_r(_bbox_det(0, 0, 20.0, 20.0)) == (36.0, 36.0)
+    # 10×10 → σ = 3 + 6 = 9 → R = 81
+    assert _meas_r(_bbox_det(0, 0, 10.0, 10.0)) == (81.0, 81.0)
+    # 40×40 → σ = 3 + 1.5 = 4.5 → R = 20.25
+    assert _meas_r(_bbox_det(0, 0, 40.0, 40.0)) == (20.25, 20.25)
 
 
 def test_meas_r_rejects_bad_cov_fallback() -> None:

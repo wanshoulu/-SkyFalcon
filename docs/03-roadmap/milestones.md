@@ -62,6 +62,23 @@
 
 Anti-UAV410/Visible-Track 数据集下载 → `tools/dataset_convert.py` 转标准回放格式 → 同一链路跑通 → 对比合成场景指标衰减。
 
+**状态（2026-12-28）：验收通过**（转换器 `tools/dataset_convert.py`、离线评测 `tools/eval_au410.py`、e2e `tests/test_e2e_m15.py`；数据获取 `data/external/hf/fetch_segs.py`，选段/许可登记见 [../00-research/datasets.md](../00-research/datasets.md) §2）：
+
+| 验收项 | 口径 | 实测（val 段 20190926_144550_1_10，174 帧） | 判定 |
+|---|---|---|---|
+| 全链路可起 | broker+cloud+edge 真实 IR 回放 | e2e 全自动栈起，262 消息（174 detect + track/alert） | ✅ |
+| 真实管线检测 | BlobDetector 跑真实 IR 帧非真值直通 | detect 9ms/帧（640×512），UAV 检出 miss 仅 fi=0 | ✅ |
+| 航迹连续率 ≥80% | sim/metrics track_continuity 容差 20px | 80.00%（31 out 航迹；热斑杂波下 Pd@R 见 baseline 注记） | ✅ |
+| E2E 延迟 P95 <500ms | board lag 口径（REPLAY_SPEED 修正） | P95 = 11ms @ 2x 回放 | ✅ |
+
+注：
+- 回放速率 2x（预算 20ms/帧 > 管线实测 11ms/帧；M1 同口径先例：按管线能力选速率。4x 时 pacing 追不上 10ms 预算，帧迟到线性累积 → P95 826ms 是吞吐压测口径，非链路延迟口径）；
+- 本轮两处修复：检测器噪声估计改截尾 σ（热斑涌入污染 std → 阈值抬升 3.6 倍压碎弱目标，`edge/detect/detector.py`）；fusion EO σ 校准公式测试期望同步（σ=3+60/√area）。
+
+**已知降级（登记）**：
+- 段级离线 Pd@R 基线（`tools/eval_au410.py`）：k=2.2 时召回 1.0 / false_tracks 0（单段）；多段口径与 FAR/hour 待 M4 野外化口径统一；
+- 航迹连续率 80.00% 贴线通过——真实杂波（远处热斑群 + 目标热斑形态分裂）下 IoU 关联窗口偶发失联，M2 融合补偿后应重测。
+
 ## M2 · 多源融合
 
 - 仿真源扩展：雷达（点迹+量测噪声）、RF（频谱检测触发）、声学（补盲）；

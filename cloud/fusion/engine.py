@@ -6,6 +6,13 @@ M2（v0.2，fusion.md §8）：
 - 逐量测 R：point+meas_cov 用传感器协方差；EO bbox 按面积驱动 σ=1+40/√area；
 - local→site：radar/acoustic 点迹经外参还原到 site 系再关联（extrinsics.py）；
 - 滞后量测 dt<0 钳位 0（§8.1：解析上界 v·0.2s ≈ 8px << σ_acoustic 45px）。
+M2（v0.3，fusion.md §11 碎轨修复）：
+- 逐帧 1-1 贪心关联：先算全量 (检测, 航迹) 马氏矩阵，按距离升序做
+  匈牙利式贪心分配，杂波检测不再能把目标航迹「偷走」；
+- 两点评差测速：航迹第 2 次关联时用 (z - z_birth)/dt 直接初始化速度，
+  匀速模型从第 2 帧起就贴住机动（消除 v=0 起步的系统性滞后）；
+- EO σ 校准：σ = 3 + 60/√area（真实 au410 blob 中心噪声 7-9px，
+  旧 σ≈3 低估 → P 塌缩 → 检测中心抖动尾巴顶穿门限 → 碎轨）。
 stonesoup 组件在本文件内组装（GaussianState + ConstantVelocity 转移模型）。
 """
 
@@ -43,10 +50,11 @@ def _parse_ts(ts: str) -> datetime:
     return datetime.fromisoformat(ts.replace("Z", "+00:00"))
 
 
-# EO bbox 面积驱动 σ（fusion.md §8.2）：σ = 1 + 40/√area px。
-# 典型值：20×20 blob → σ=3（与 M1 固定 R=9 一致）；10×10 → σ=5；40×40 → σ=2。
-_EO_SIGMA_BASE = 1.0
-_EO_SIGMA_AREA_TERM = 40.0
+# EO bbox 面积驱动 σ（fusion.md §8.2 / §11 校准）：σ = 3 + 60/√area px。
+# 典型值：20×20 blob → σ=7.4（au410 实测中心噪声 7-9px）；10×10 → σ=9；
+# 40×40 → σ=4.5。旧 σ≈3 低估 → P 塌缩 → 碎轨（见 §11 诊断记录）。
+_EO_SIGMA_BASE = 3.0
+_EO_SIGMA_AREA_TERM = 60.0
 
 
 def _meas_r(det: dict) -> tuple[float, float]:
@@ -73,7 +81,7 @@ class _Kalman:
     （4×4，量测 H 取位置分量）。R 逐量测传入（M2 §8.2），无类级常量。
     """
 
-    Q_PER_S = 15.0   # 过程噪声（px/s² 等效白噪声）
+    Q_PER_S = 60.0   # 过程噪声（px/s² 等效白噪声，§11 au410 校准）
 
     def __init__(self, x: float, y: float, ts: datetime) -> None:
         import numpy as np
@@ -87,6 +95,18 @@ class _Kalman:
             [0.0, 0.0, 100.0, 0.0],
             [0.0, 0.0, 0.0, 1600.0]])
         self.ts = ts
+
+    def seed_velocity(self, zx: float, zy: float, ts: datetime) -> None:
+        """两点评差测速（§11）：第 2 次关联时直接初始化速度。
+
+        v=0 起步 + 纯位置量测 → K 的速度行衰减慢，前几帧系统性滞后
+        （P0 交叉项只激发一次）。点差测速一步到位，随后 Kalman 收敛。
+        """
+        dt = (ts - self.ts).total_seconds()
+        if dt <= 0:
+            return
+        self.state[1, 0] = (zx - self.state[0, 0]) / dt
+        self.state[3, 0] = (zy - self.state[2, 0]) / dt
 
     def _transition(self, dt: float):
         np = self.np
@@ -188,37 +208,55 @@ class FusionEngine:
         self._last_ts[sensor_id] = ts
         data = msg["data"]
         frame = data.get("frame", "site")
+        # 逐帧 1-1 贪心关联（§11）：先算全量 (检测, 航迹) 马氏矩阵，
+        # 按距离升序分配；已分配的检测/航迹不再参与后续配对——杂波
+        # 检测不再能把目标航迹「偷走」（旧逐检测贪心无 1-1 约束的根因）。
+        tids = list(self._tracks.keys())
+        dets_site: list[tuple[float, float, tuple[float, float]]] = []
         for det in data["detections"]:
             zx = det["bbox"][0] + det["bbox"][2] / 2.0
             zy = det["bbox"][1] + det["bbox"][3] / 2.0
             # local → site（radar/acoustic 点迹；site 帧透传）
             zx, zy = to_site((zx, zy), sensor_id, frame)
             # 逐量测 R（§8.2）：meas_cov 优先；EO bbox 面积驱动
-            r_diag = _meas_r(det)
-            # 最近邻（马氏距离最小）
-            best_id, best_d = None, 1e9
-            for tid, kf in self._tracks.items():
-                d = kf.distance(zx, zy, ts, r_diag)
-                if d < best_d:
-                    best_id, best_d = tid, d
-            if best_id is not None and best_d < self.assoc_gate:
-                kf = self._tracks[best_id]
-                kf.predict(ts)   # dt<0（滞后量测）钳位：predict no-op
-                kf.update(zx, zy, r_diag)
-                m = self._meta[best_id]
-                m.hits += 1
-                m.sensor_ids.add(sensor_id)
-                m.last_update = ts
-                self._coast.pop(best_id, None)
-            else:
-                # 新生航迹（马氏门限外 → 新目标）
-                tid = f"T{self._next_id}"
-                self._next_id += 1
-                kf = _Kalman(zx, zy, ts)
-                self._tracks[tid] = kf
-                self._meta[tid] = FusedTrack(track_id=tid, hits=1,
-                                             sensor_ids={sensor_id},
-                                             last_update=ts)
+            dets_site.append((zx, zy, _meas_r(det)))
+        pairs: list[tuple[float, int, int]] = []  # (mah, det_idx, track_idx)
+        for di, (zx, zy, r_diag) in enumerate(dets_site):
+            for ti, tid in enumerate(tids):
+                d = self._tracks[tid].distance(zx, zy, ts, r_diag)
+                if d < self.assoc_gate:
+                    pairs.append((d, di, ti))
+        pairs.sort(key=lambda p: p[0])
+        used_d: set[int] = set()
+        used_t: set[int] = set()
+        for _d, di, ti in pairs:
+            if di in used_d or ti in used_t:
+                continue
+            used_d.add(di)
+            used_t.add(ti)
+            tid = tids[ti]
+            zx, zy, r_diag = dets_site[di]
+            kf = self._tracks[tid]
+            kf.predict(ts)   # dt<0（滞后量测）钳位：predict no-op
+            if self._meta[tid].hits == 1:
+                kf.seed_velocity(zx, zy, ts)  # 两点评差测速（§11）
+            kf.update(zx, zy, r_diag)
+            m = self._meta[tid]
+            m.hits += 1
+            m.sensor_ids.add(sensor_id)
+            m.last_update = ts
+            self._coast.pop(tid, None)
+        # 未关联检测 → 新生航迹（马氏门限外 → 新目标）
+        for di, (zx, zy, _r_diag) in enumerate(dets_site):
+            if di in used_d:
+                continue
+            tid = f"T{self._next_id}"
+            self._next_id += 1
+            kf = _Kalman(zx, zy, ts)
+            self._tracks[tid] = kf
+            self._meta[tid] = FusedTrack(track_id=tid, hits=1,
+                                         sensor_ids={sensor_id},
+                                         last_update=ts)
         # 消亡：连续 miss 超 delete_after_s 才删；期间航迹预测外推（coast）
         for tid, m in list(self._meta.items()):
             miss_s = (ts - m.last_update).total_seconds()

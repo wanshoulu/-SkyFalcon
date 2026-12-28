@@ -14,7 +14,7 @@
 
 | # | 数据集 | 模态 | 许可证 | 计划用途 |
 |---|---|---|---|---|
-| 1 | [Anti-UAV / 410 / 600](#2-anti-uav--410--600) | IR+RGB | 未标注 | M1 回放 |
+| 1 | [Anti-UAV / 410 / 600](#2-anti-uav--410--600) | IR+RGB | cc-by-nc-4.0（HF 镜像 huseyincavus/anti-uav410） | M1 回放 |
 | 2 | [DUT-Anti-UAV](#3-dut-anti-uav) | 热红外 | 未标注 | M1 回放（备选）+ M3 难例 |
 | 3 | [CST Anti-UAV](#4-cst-anti-uav) | 热红外 | 未标注 | M3 难例（待核验） |
 | 4 | [DroneRF](#5-dronerf) | RF | 未标注 | M2 多源 |
@@ -34,11 +34,12 @@
 - **名称**：Anti-UAV 挑战赛基准族（Anti-UAV → Anti-UAV410 → Anti-UAV600，累计 4 届 2020–2025）
 - **模态**：热红外（IR）为主；首版含 RGB（318 对 RGB-IR 成对序列）
 - **规模**：首版 318 对 RGB-IR、580k+ 标注框、6 型无人机；第 2 届 280 段热红外；全族扩展至 600 段
-- **分辨率/采样率**：未标注
-- **标注形式**：目标边界框（bbox；首版 580k+ 框）
-- **下载 URL**：[anti-uav.github.io](https://anti-uav.github.io)
-- **许可证**：未标注（挑战赛生态发布，引入前补查）
+- **分辨率/采样率**：640×512（Anti-UAV410 IR，实测样本段），标称 25fps
+- **标注形式**：目标边界框（bbox；首版 580k+ 框）；Anti-UAV410 为每段 IR_label.json（exist + gt_rect，x/y 左上角 + w/h）
+- **下载 URL**：[anti-uav.github.io](https://anti-uav.github.io)；实际获取用 HF 镜像 [huseyincavus/anti-uav410](https://huggingface.co/datasets/huseyincavus/anti-uav410)（zip 单体 9.36GB，`tools/` 侧 HTTP Range 分段拉取，见 `data/external/hf/fetch_segs.py`）
+- **许可证**：cc-by-nc-4.0（HF 镜像页标注；原始挑战赛页未标注——引入时以 HF 镜像许可为准，非商用研究与内部评测 OK）
 - **SkyFalcon 计划用途**：**M1 回放**——M1.5 真实数据集回放首选（`docs/03-roadmap/milestones.md` M1.5 明确指定 Anti-UAV410；同句提及的 Visible-Track 未在调研报告中登记，引入前需另行登记补查）。单 EO/IR 源航迹连续率 ≥80% 口径的真实数据基准，配套官方 baseline（[ZhaoJ9014/Anti-UAV](https://github.com/ZhaoJ9014/Anti-UAV)）。
+  - **已落地（M1.5）**：转换器 `tools/dataset_convert.py`（IR_label → prerender 兼容 truth（N,1,3)[x,y,present]，bbox 左上角→中心）；回放离线评测 `tools/eval_au410.py`（track_continuity 口径）。选段策略：90 个 val 段中最小 8 段（39–794 帧不等，~58MB 压缩量）。
 
 ### 3. DUT-Anti-UAV
 

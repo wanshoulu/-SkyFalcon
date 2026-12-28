@@ -1,0 +1,83 @@
+"""M1.5 真实数据集(Anti-UAV410)离线管线评测。
+
+离线口径:检测→跟踪全管线直接跑在转换后的场景上(不经 MQTT/大屏),
+计算与 sim/metrics.py 相同的航迹连续率(track_continuity)。用于:
+1. 真实 IR 上验证管线基线(与合成场景对比);
+2. OTA 参数网格(detect_sigma/min_area_px)寻优的评测入口。
+
+用法:
+    python tools/eval_au410.py data/scenario_au410_20190925_200320_1_8 [更多prefix...]
+    python tools/eval_au410.py --grid   # 对默认场景做参数网格
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from edge.detect.detector import BlobDetector  # noqa: E402
+from edge.track.tracker import IoUTracker  # noqa: E402
+from sim.metrics import track_continuity  # noqa: E402
+from sim.prerender import CHUNK_FRAMES  # noqa: E402
+
+
+def run_pipeline(prefix: Path, detect_sigma: float = 3.0,
+                 min_area_px: int = 4, tol_px: float = 20.0) -> dict:
+    """在单个场景上跑检测→跟踪,返回连续率 + 输出轨统计。"""
+    stem = prefix.name
+    meta = json.loads((prefix.parent / (stem + "_meta.json")).read_text("utf-8"))
+    truth = np.load(prefix.parent / (stem + "_truth.npy"))
+    det = BlobDetector(detect_sigma=detect_sigma, min_area_px=min_area_px)
+    trk = IoUTracker()
+
+    tracks_out: dict[str, list[tuple[int, float, float]]] = {}
+    for fi in range(meta["n_frames"]):
+        ck, off = divmod(fi, CHUNK_FRAMES)
+        frame = np.load(prefix.parent / f"{stem}_c{ck}.npy", mmap_mode="r")[off]
+        dets = det.detect(frame)
+        tracks = trk.update(dets)
+        from edge.track.tracker import TrackStatus  # noqa: PLC0415
+        for t in tracks:
+            if t.status in (TrackStatus.CONFIRMED, TrackStatus.COASTING):
+                cx = t.bbox[0] + t.bbox[2] / 2
+                cy = t.bbox[1] + t.bbox[3] / 2
+                tracks_out.setdefault(str(t.track_id), []).append((fi, cx, cy))
+
+    out = [{"track_id": k, "samples": v} for k, v in tracks_out.items()]
+    truth_list = [[(float(r[0]), float(r[1]))] if r[2] else [] for r in truth[:, 0, :]]
+    cont = track_continuity(truth_list, out, tol_px=tol_px)
+    return {
+        "prefix": str(prefix),
+        "n_frames": meta["n_frames"],
+        "presence": int(truth[:, :, 2].sum()),
+        "continuity": cont["overall"],
+        "n_out_tracks": len(tracks_out),
+        "out_track_samples": int(sum(len(v) for v in tracks_out.values())),
+    }
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("prefixes", nargs="*", type=Path)
+    ap.add_argument("--out", type=Path, default=None, help="结果 JSON 落盘路径")
+    args = ap.parse_args()
+
+    results = []
+    for p in args.prefixes:
+        r = run_pipeline(p)
+        print(json.dumps(r, ensure_ascii=False))
+        results.append(r)
+
+    if args.out and results:
+        Path(args.out).write_text(json.dumps(results, indent=2), encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
