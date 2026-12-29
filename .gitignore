@@ -36,3 +36,4 @@ tmp/
 
 pytest-of-*/
 
+edge/_state/
