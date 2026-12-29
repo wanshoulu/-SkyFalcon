@@ -30,7 +30,21 @@ if ($needBroker) {
     Write-Host "broker 起在 :$BrokerPort"
 }
 
-# 2. cloud + 大屏
+# 1.5 清理孤儿演示进程（Trae 审查现场问题：9:07 栈的 edge_loop 壳
+# 逃逸存活，与新栈双实例重复发帧）。demo_board_stop.ps1 同款清理，
+# 但保留本栈即将复用的 broker 端口。
+Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
+    Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -match "edge_loop" } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
+    Where-Object { $_.CommandLine -match "edge\.main" } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
+    Where-Object { $_.CommandLine -match "cloud\.main" } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Write-Host "已清理旧演示进程"
+
+# 2. cloud + 大屏（日志落盘：Trae #18——Hidden 窗口 stdout 全丢）
 $env:SF_BROKER_PORT = "$BrokerPort"
 $env:SF_BOARD_PORT = "$BoardPort"
 $env:SF_REPLAY_SPEED = "1.0"
@@ -39,14 +53,18 @@ $env:SF_OTA_HARD_MIN = "999"         # 演示不触发 OTA 重训
 $env:SF_MIN_CONFIRM_SPEED_PX = "0.8" # v1.3 静态杂波抑制(au410 校准;真实 IR 段必开)
 $env:SF_DATA_PREFIX = $Prefix
 $env:PYTHONIOENCODING = "utf-8"
-Start-Process -FilePath $PY -ArgumentList "-X","utf8","-m","cloud.main" -WindowStyle Hidden
+New-Item -ItemType Directory -Force -Path "data\logs" | Out-Null
+$ts = Get-Date -Format "yyyyMMdd_HHmmss"
+Start-Process -FilePath $PY -ArgumentList "-X","utf8","-u","-m","cloud.main" `
+    -WindowStyle Hidden -RedirectStandardOutput "data\logs\cloud_$ts.log" `
+    -RedirectStandardError "data\logs\cloud_$ts.err.log"
 Start-Sleep -Seconds 3
 Write-Host "cloud + 大屏起在 :$BoardPort"
 
 # 3. edge 循环回放（一轮完毕 0.5s 后自动重启）
 $loop = @'
 while ($true) {
-    & ".venv64\Scripts\python.exe" -X utf8 -m edge.main --data $env:SF_DATA_PREFIX --port $env:SF_BROKER_PORT --speed 1.0 | Out-Null
+    & ".venv64\Scripts\python.exe" -X utf8 -m edge.main --data $env:SF_DATA_PREFIX --port $env:SF_BROKER_PORT --speed 1.0 *>> "data\logs\edge_loop.log"
     Start-Sleep -Milliseconds 500
 }
 '@

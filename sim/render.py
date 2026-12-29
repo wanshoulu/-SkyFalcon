@@ -35,20 +35,25 @@ class Target:
         p = params
         # 从边缘一侧进入，斜穿画面（四种入口）；穿幅速度 ~2-3.5% 跨度/秒
         side = int(rng.integers(0, 4))  # 0上1右2下3左
-        span_cross_x = p.width * rng.uniform(0.02, 0.035)   # 水平穿幅速度
-        span_cross_y = p.height * rng.uniform(0.02, 0.035)  # 垂直穿幅速度
+        # 水平/垂直穿幅速度（speed_scale 整体放慢：长场景全程在场）
+        span_cross_x = p.width * rng.uniform(0.02, 0.035) * p.speed_scale
+        span_cross_y = p.height * rng.uniform(0.02, 0.035) * p.speed_scale
         if side == 0:      # 上→下
             self.x, self.y = rng.uniform(0.2, 0.8) * p.width, 5.0
-            self.vx, self.vy = rng.uniform(-1, 1) * p.width * 0.01, span_cross_y
+            self.vx, self.vy = (rng.uniform(-1, 1) * p.width * 0.01
+                                 * p.speed_scale), span_cross_y
         elif side == 1:    # 右→左
             self.x, self.y = p.width - 5.0, rng.uniform(0.2, 0.8) * p.height
-            self.vx, self.vy = -span_cross_x, rng.uniform(-1, 1) * p.height * 0.01
+            self.vx, self.vy = (-span_cross_x, rng.uniform(-1, 1)
+                                 * p.height * 0.01 * p.speed_scale)
         elif side == 2:    # 下→上
             self.x, self.y = rng.uniform(0.2, 0.8) * p.width, p.height - 5.0
-            self.vx, self.vy = rng.uniform(-1, 1) * p.width * 0.01, -span_cross_y
+            self.vx, self.vy = (rng.uniform(-1, 1) * p.width * 0.01
+                                 * p.speed_scale), -span_cross_y
         else:              # 左→右
             self.x, self.y = 5.0, rng.uniform(0.2, 0.8) * p.height
-            self.vx, self.vy = span_cross_x, rng.uniform(-1, 1) * p.height * 0.01
+            self.vx, self.vy = (span_cross_x, rng.uniform(-1, 1)
+                                 * p.height * 0.01 * p.speed_scale)
         # 基础尺寸（像素）：IR 帧上的等效亮斑 4-10px
         self.size = float(rng.uniform(4, 10))
         # 正弦机动

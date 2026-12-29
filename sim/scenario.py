@@ -27,6 +27,9 @@ class ScenarioParams:
     # M3 暗淡窗（秒；信号级）：(t0, t1, amp) —— 窗内目标亮斑峰值幅度从 200 降到
     # amp（模拟远距/雾天低 SNR）。物理位置与真值不变，仅 EO 亮度衰减。
     dim_windows: tuple[tuple[float, float, float], ...] = ()
+    # 速度缩放（默认 1.0）：整体放慢目标穿幅速度。长场景（duration > 穿幅时间）
+    # 需要它让目标全程在场——e2e_m3c 80s 场景用 0.6（9.7→5.8px/s，全程在场）。
+    speed_scale: float = 1.0
 
 
 EASY = ScenarioParams()

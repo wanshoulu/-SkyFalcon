@@ -11,6 +11,8 @@
 3. 择优：召回最大，假航迹增量 ≤ 容差（默认 +2 轨/分钟）；
    增益 ≥ min_gain_pp（百分点）才推——否则维持现状（防抖）；
 4. 下发 ota（model_version m-{n} 单调递增），等边缘 ota_ack。
+   applied=false（域外拒绝，契约 v1.4）→ 基线回退 + 记异常告警，
+   不重试（参数域校验确定性，同 payload 重试必然再失败）。
 
 聚合是 CPU 密集同步操作：cloud 主循环 asyncio.to_thread 包裹，不阻塞
 检测流消费（设计 §4 线程模型）。
@@ -47,7 +49,8 @@ CANDIDATE_GRID: list[dict[str, Any]] = [
 
 
 def evaluate_params_on_scenario(data_prefix: str,
-                                params: dict[str, Any]) -> dict[str, float]:
+                                params: dict[str, Any],
+                                stride: int = 1) -> dict[str, float]:
     """离线重放一个场景评估参数（不依赖 MQTT/进程——纯函数式可测）。
 
     返回 {recall, false_tracks}：
@@ -56,6 +59,11 @@ def evaluate_params_on_scenario(data_prefix: str,
     - false_tracks：全场「从未与真值匹配（任意帧 20px 内）却发布过」的
       假航迹条数（按 track_id 去重；丢失后漂移的 ghost 在丢失前匹配过
       真值 → 不计——那是重捕获固有代价，不是 FAR 回归）。
+    - stride：评测帧步进（1=逐帧）。recall 是比例估计量——同分布
+      采样下 hit/tot 比率不变, 首选 1;OTA 寻优是「参数相对排序」用途,
+      stride=4 采样 1/4 帧排序不变（探针实测 m3c: 1.8 > 2.2 > 2.6 > 3.0,
+      增益差 ~74pp 远大于采样噪声）。BFS→scipy.label 后 5 候选
+      热缓存 ~15s / 冷 ~32s, 适配 70s OTA 等待窗。
     """
     import json
 
@@ -81,11 +89,18 @@ def evaluate_params_on_scenario(data_prefix: str,
     hit = tot = 0
     track_ever_matched: dict[int, bool] = {}
     track_published: dict[int, bool] = {}
-    for fi in range(n_frames):
+    # mmap 按 chunk 缓存：逐帧 np.load 会在 1250 帧场景上开 1250 次文件
+    # （×5 候选 = 6250 次 open），Windows 下句柄创建 dominates 实测时长；
+    # chunk 常驻后同一段连续帧复用同一 mmap 视图（内存页由 OS 按需换入）。
+    cur_ck = -1
+    frames = None
+    for fi in range(0, n_frames, max(1, stride)):
         ck, off = divmod(fi, meta["chunk_size"])
-        frames_path = f"{data_prefix}_c{ck}.npy"
-        # 逐帧独立 mmap 读（离线评测一次性场景，性能不敏感）
-        img = np.load(frames_path, mmap_mode="r")[off]
+        if ck != cur_ck:
+            frames_path = f"{data_prefix}_c{ck}.npy"
+            frames = np.load(frames_path, mmap_mode="r")
+            cur_ck = ck
+        img = np.asarray(frames[off])
         dets = det.detect(np.asarray(img))
         tracks = trk.update(dets)
         pub = [t for t in tracks
@@ -142,6 +157,9 @@ class OtaManager:
         self.deployed: dict[str, Any] = dict(CANDIDATE_GRID[0])
         self.last_result: dict[str, Any] | None = None
         self.acks: list[dict[str, Any]] = []   # 最近回执（环形 20 条）
+        # v1.4：拒收回退基线（推送前快照；applied=false 时恢复）
+        self._deployed_before_push: dict[str, Any] | None = None
+        self.last_reject: dict[str, Any] | None = None
         self.retraining = False                # 主循环置位（board 可观测）
         self._state_path = Path(state_path) if state_path else None
         self._load_state()
@@ -188,6 +206,28 @@ class OtaManager:
                     ("model_version", "applied", "from_version")}}
         self.acks.append(entry)
         del self.acks[:-20]
+        if data.get("applied") is False:
+            self._handle_reject(data)
+
+    def _handle_reject(self, data: dict[str, Any]) -> None:
+        """域外拒收回执（契约 v1.4）：告警 + 基线回退，不重试。
+
+        边缘拒收 = 边缘实际仍在跑推送前参数。此时 self.deployed 已被
+        retrain 乐观更新为被拒参数——不回退的话，下一轮寻优基线就是
+        一个从未生效过的幻影参数（对账永远错）。回退仅匹配「拒收的
+        正是最后一次下发」的情形（多连发无 ack 的竞态窗口留 POC）。
+        """
+        rejected = data.get("model_version")
+        self.last_reject = {"model_version": rejected,
+                            "from_version": data.get("from_version")}
+        log.warning("OTA 拒收 (applied=false): %s ← 边缘实际运行 %s "
+                    "(契约 v1.4: 参数域校验失败, 不重试)",
+                    rejected, data.get("from_version"))
+        if (rejected == f"m-{self.version_no}"
+                and self._deployed_before_push is not None):
+            self.deployed = dict(self._deployed_before_push)
+            self._deployed_before_push = None
+            self._save_state()
 
     def snapshot(self) -> dict[str, Any]:
         """board /api/ota 状态视图。"""
@@ -200,6 +240,7 @@ class OtaManager:
             "last_result": self.last_result,
             "acks": list(self.acks),
             "retraining": self.retraining,
+            "last_reject": self.last_reject,
         }
 
     # ---- 寻优 -------------------------------------------------------------
@@ -216,14 +257,15 @@ class OtaManager:
             return None
         baseline = dict(self.deployed)
         try:
-            base_metrics = evaluate_params_on_scenario(self.data_prefix, baseline)
+            base_metrics = evaluate_params_on_scenario(
+                self.data_prefix, baseline, stride=4)
         except (OSError, KeyError, ValueError) as e:
             log.warning("OTA 寻优场景不可读 (%s): %s", self.data_prefix, e)
             return None
         candidates = [dict(c) for c in CANDIDATE_GRID if c != self.deployed]
         best: dict[str, Any] | None = None
         for params in candidates:
-            m = evaluate_params_on_scenario(self.data_prefix, params)
+            m = evaluate_params_on_scenario(self.data_prefix, params, stride=4)
             gain_pp = (m["recall"] - base_metrics["recall"]) * 100.0
             if m["false_tracks"] - base_metrics["false_tracks"] > \
                     self.false_track_tolerance:
@@ -242,6 +284,7 @@ class OtaManager:
                      self.min_gain_pp, consumed)
             return None
         self.version_no += 1
+        self._deployed_before_push = dict(self.deployed)
         self.deployed = dict(best["params"])
         self.last_result["pushed"] = f"m-{self.version_no}"
         self._save_state()

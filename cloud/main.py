@@ -37,6 +37,28 @@ from cloud.threat.assess import (
 CORE_POINTS = [(960.0, 540.0)]
 VIEW_RADIUS = 1100.0    # 1920×1080 半对角线 √(960²+540²) ≈ 1101
 
+
+def build_assessor() -> ThreatAssessor:
+    """威胁评估器装配（可测）。
+
+    场地几何默认 sim 1920×1080（CORE_POINTS/VIEW_RADIUS）；部署到
+    其他分辨率（如 au410 640×512）时用环境变量覆盖：
+      SF_CORE_POINTS='[[320,256]]'（JSON，像素坐标）
+      SF_VIEW_RADIUS=410.0
+    距离轴分母 = 视场半径（threat-assessment.md §2）——不随场地
+    传递会系统性失真（Trae 审查 #1：此前 assess 内硬编码 400）。
+    """
+    import json
+
+    core: list[tuple[float, float]] = CORE_POINTS
+    radius = VIEW_RADIUS
+    if os.environ.get("SF_CORE_POINTS"):
+        raw = json.loads(os.environ["SF_CORE_POINTS"])
+        core = [(float(x), float(y)) for x, y in raw]
+    if os.environ.get("SF_VIEW_RADIUS"):
+        radius = float(os.environ["SF_VIEW_RADIUS"])
+    return ThreatAssessor(core_points=core, view_radius=radius)
+
 TRACK_HZ = 2.0        # 融合航迹发布节拍（契约 §1）
 HEARTBEAT_S = 1.0     # 心跳周期
 RF_ALERT_WINDOW_S = 2.0  # alert 判 rf-emission 的触发新鲜度窗（数据集秒）
@@ -119,7 +141,7 @@ async def run(host: str = "127.0.0.1", port: int = 1883,
 
     bus = CloudBus(host=host, port=port, site=site)
     fusion = FusionEngine()
-    assessor = ThreatAssessor(core_points=CORE_POINTS)
+    assessor = build_assessor()
     ota = OtaManager(
         data_prefix=os.environ.get("SF_DATA_PREFIX"),
         hard_min=int(os.environ.get("SF_OTA_HARD_MIN", "3")),
@@ -285,12 +307,24 @@ async def run(host: str = "127.0.0.1", port: int = 1883,
 
 async def _push_ota(ota: OtaManager, bus: CloudBus, push_ts: str) -> None:
     """难例聚合 → 网格寻优（线程池隔离）→ OTA 下发。"""
-    result = await asyncio.to_thread(ota.retrain)
-    ota.retraining = False
+    try:
+        result = await asyncio.to_thread(ota.retrain)
+    except Exception:  # noqa: BLE001 —— 寻优失败不拖死消费循环
+        import traceback
+        print("[cloud] OTA retrain 异常:")
+        traceback.print_exc()
+        result = None
+    finally:
+        ota.retraining = False
     if result is not None:
-        bus.publish_ota(result, push_ts)
-        print(f"[cloud] OTA {result['model_version']} pushed: "
-              f"{result['training_note']}")
+        try:
+            bus.publish_ota(result, push_ts)
+            print(f"[cloud] OTA {result['model_version']} pushed: "
+                  f"{result['training_note']}")
+        except Exception:  # noqa: BLE001
+            import traceback
+            print("[cloud] OTA publish 异常:")
+            traceback.print_exc()
 
 def main() -> None:
     host = os.environ.get("SF_BROKER_HOST", "127.0.0.1")

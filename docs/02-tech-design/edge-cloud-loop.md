@@ -79,8 +79,17 @@
 
 ## 6. 验收证据（2026-12-28）
 
-- e2e（`tests/test_e2e_m3.py`，1x 回放 m3c 场景，三暗窗）：
-  - OTA 闭环：hard=60、ota=1、ota_ack=1；暗窗 track 覆盖率 early=33%（OTA 前）→ late=107%（OTA 后，σ 3.0→1.8）；
-  - journal 零丢失：断链 40s，direct=30 + buffered=1219，drain 1219/1219；
-- 单测（`tests/test_m3_loop.py`）17 项：record_hard/should_retrain/retrain 防降级/批次消费/场景异常保持/状态持久化/多传感器隔离；
-- 全量 `pytest tests`：81 passed（含 M0-M3 全部契约/e2e/单测）；ruff 零告警。
+## 6. 验收证据（2026-12-29 v1.5 重标定）
+
+- e2e（`tests/test_e2e_m3.py`，1x 回放 m3c 场景 80s/三暗窗 4-7+10-14+70-78s/
+  speed_scale 0.6 全程在场）：
+  - OTA 闭环：hard=62、ota=1、ota_ack=1；暗窗 track 覆盖率
+    early=33%（OTA 前）→ late=164%（OTA 后，σ 3.0→1.8）；
+  - 时序：TRIGGER @~10s → retrain（stride=4 网格 5 评测，热缓存 ~15s/
+    冷 ~32s，探针实测）→ OTA @~25-50s → 第三暗窗 70-78s 在新参数下
+    完整回放（margin ≥20s）；
+  - journal 零丢失：断链期 direct + buffered 合并后 frame_id 序列
+    连续（断链边界 ≤2 帧 TCP in-flight 容差），drain 全量冲刷、幂等；
+- 单测（`tests/test_m3_loop.py`）19 项：record_hard/should_retrain/retrain
+  防降级/批次消费/场景异常保持/状态持久化/多传感器隔离；
+- 全量 `pytest tests`：94 passed（92 单测 + 2 e2e）；ruff 零告警。

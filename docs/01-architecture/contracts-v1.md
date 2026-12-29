@@ -218,6 +218,8 @@
 ```
 
 - `model_version`：`m-{n}` 单调递增（云端 OtaManager 分配）。
+  边缘仅接受 n **大于当前生效版本**的下发（v1.4：域外拒绝不消耗
+  版本号——见 §6c）。
 - `params`：检测器参数字典（键域 = BlobDetector/IoUTracker 构造参数子集：
   `detect_sigma` ∈ [1.5, 4.0]、`min_area_px` ∈ [2, 16]、
   `min_confirm_speed_px` ∈ [0, 2.0]（v1.3：静态杂波抑制速度门限，
@@ -243,6 +245,13 @@
 ```
 
 - `applied`：参数是否生效（参数域校验失败 → false，边缘继续用旧参数）。
+- **v1.4 语义**：域外拒绝时边缘**版本不前进**（当前生效版本保持
+  `from_version`，不落盘）；回执 `model_version` = 被拒版本、
+  `applied=false`。同版本重发（参数修复后）可被再次接受——幂等门槛
+  「n > 当前生效版本」不变。云端对 `applied=false` 回执记为异常
+  （基线回退 + 告警），**不做同版本重试**：参数域校验是确定性的，
+  同 payload 重试必然再失败；防重复下发改由云端版本对账承担，
+  不由边缘预支版本号承担。
 - `from_version`：切换前版本（版本审计链）。
 - 边缘把生效参数持久化到本地 state 目录；进程重启时加载并在启动后补发
   `ota_ack`（`from_version` = 加载值，语义为「当前生效版本回执」）。
@@ -256,5 +265,8 @@
 - v1.1（M2）：detect 增补 `meas_type` / `frame` / `meas_cov` / `triggers`（§3a）、`tracker_status` 扩展 `"raw"`、track 增补 `geo`（§4a）、`reason` 扩展 `"rf-emission"`。全部非破坏。
 - v1.2（M3）：新增 `hard` / `ota` / `ota_ack` 消息（§6a/§6b/§6c）+ 主题清单三项。非破坏。
 - v1.3（M1.5 优化）：`params` 键域增补 `min_confirm_speed_px`（§6b）——静态杂波抑制速度门限。非破坏。
+- v1.4（正确性修复）：§6b/§6c 域外拒绝的版本语义——边缘版本不前进、
+  云端不重试（记异常 + 基线回退）。非破坏（合法下发路径行为不变；
+  域外拒绝路径的版本/回执语义修正）。
 - v1.x：字段新增（非破坏）。
 - v2：破坏性变更（坐标系切 WGS84、cls 扩展）。

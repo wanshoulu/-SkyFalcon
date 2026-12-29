@@ -34,20 +34,18 @@ sys.path.insert(0, ROOT)
 
 BROKER_PORT = "18851"
 BOARD_PORT = "8304"
-# OTA 闭环测试必须 1x 回放：云端 retrain（基线 + 3 候选网格，探针实测
-# 每候选 2.3–4.8s，重训合计 12–17s）。三暗窗设计保证时序富余：
-# hard#1 (4s) + hard#2 (10s) 攒满 hard_min=2 → retrain 到 12–17s →
-# OTA 在 22–27s 到达并应用，第三暗窗 38s 才开始（margin ≥11s）。
-# （旧双暗窗版把第二暗窗放 38s：hard#2 在 38s 才来，OTA 到 51s——
-# 回放 50s 已结束、edge 已退出，纯时序竞态，非功能缺陷。）
+# OTA 闭环测试必须 1x 回放：云端 retrain（基线 + 4 候选网格，stride=4
+# 探针实测合计 15–32s）。三暗窗设计保证时序富余：
+# hard#1 (4s) + hard#2 (10s) 攒满 hard_min=2 → TRIGGER @10s →
+# retrain ~40s → OTA 在 ~50s 到达并应用，第三暗窗 70s 才开始（margin ~20s）。
+# （旧版场景 50s/第三暗窗 38s：OTA 到 51s 时回放已结束——纯时序竞态。）
 REPLAY_SPEED = "1.0"
 
-# 已标定场景（探针产物：480x270/50s/seed156/三暗窗 (4-7)+(10-14)+(38-46)s，
-# amp=13，目标在场 0-49.4s）：k=3.0 recall 0.064 / k=1.8 recall 0.979，
-# false_tracks 全 0。seed 156 兼顾长在场（穿幅慢）与 8.5px 亮斑
-# （k=1.8 可从 amp13 暗窗检出）——两者都是 seed 决定的。
+# 已标定场景（探针产物：480x270/80s/seed156/speed_scale 0.6 全程在场、
+# 三暗窗 (4-7)+(10-14)+(70-78)s，amp=13）：k=3.0 recall 0.128 /
+# k=1.8 recall 1.0（stride=4 探针实测），false_tracks 全 0。
 SCENARIO_PREFIX = os.path.join(ROOT, "data", "scenario_e2e_m3c")
-DIM_WINDOWS = ((4.0, 7.0), (10.0, 14.0), (38.0, 46.0))
+DIM_WINDOWS = ((4.0, 7.0), (10.0, 14.0), (70.0, 78.0))
 
 
 def _wait_tcp(port: int, timeout: float = 15.0) -> bool:
@@ -85,9 +83,10 @@ def stack(tmp_path_factory):
 
         e2e_m3 = replace(
             M3_DIM,
-            seed=156, width=480, height=270, duration_s=50.0,
+            seed=156, width=480, height=270, duration_s=80.0,
             dim_windows=((4.0, 7.0, 13.0), (10.0, 14.0, 13.0),
-                         (38.0, 46.0, 13.0)),
+                         (70.0, 78.0, 13.0)),
+            speed_scale=0.6,
         )
         prerender(e2e_m3, __import__("pathlib").Path(SCENARIO_PREFIX))
 
@@ -109,7 +108,7 @@ def stack(tmp_path_factory):
                 SF_OTA_MIN_GAIN_PP="5.0",
                 SF_OTA_STATE=str(ota_state))
     cloud = subprocess.Popen(
-        [sys.executable, "-X", "utf8", "-m", "cloud.main"], env=env, cwd=ROOT,
+        [sys.executable, "-X", "utf8", "-u", "-m", "cloud.main"], env=env, cwd=ROOT,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     assert _wait_http(f"http://127.0.0.1:{BOARD_PORT}/api/health"), "cloud 没起来"
     yield {"broker": broker, "cloud": cloud, "edge_state": str(edge_state),
@@ -170,13 +169,22 @@ def test_e2e_m3_ota_loop(stack):
         env=env, cwd=ROOT, stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE)
 
-    # ---- 2. 等 OTA 闭环事件（36s 场景 @2x = 18s 墙钟预算）----
-    assert ota_seen.wait(timeout=60.0), (
-        "60s 内未见云端 OTA 下发（难例触发或寻优未发生）")
-    assert ack_seen.wait(timeout=30.0), "OTA 下发后 30s 内未见边缘回执"
-    # 等 edge 回放收尾（50s 场景 @1x；OTA 在 22–27s 到达已含在内）
+    # ---- 2. 等 OTA 闭环事件（OTA 在 ~25–50s 到达）----
     try:
-        edge.communicate(timeout=90.0)
+        ota_snap = urllib.request.urlopen(
+            f"http://127.0.0.1:{BOARD_PORT}/api/ota", timeout=3).read().decode()
+    except Exception as ota_err:  # noqa: BLE001
+        ota_snap = f"<snapshot failed: {ota_err}>"
+    assert ota_seen.wait(timeout=70.0), (
+        f"70s 内未见云端 OTA 下发（难例触发或寻优未发生）"
+        f"msgs: hard={len(received['hard'])} ota={len(received['ota'])} "
+        f"ota_ack={len(received['ota_ack'])} detect={len(received['detect'])} "
+        f"track={len(received['track'])}; "
+        f"edge_alive={edge.poll() is None}; ota_snapshot={ota_snap}")
+    assert ack_seen.wait(timeout=30.0), "OTA 下发后 30s 内未见边缘回执"
+    # 等 edge 回放收尾（80s 场景 @1x；OTA 在 ~50s 到达已含在内）
+    try:
+        edge.communicate(timeout=120.0)
     except subprocess.TimeoutExpired:
         edge.kill()
         edge.communicate()
@@ -261,7 +269,7 @@ def test_e2e_m3_ota_loop(stack):
         return len(samples) / max(1.0, (w1 - w0) * 2)
 
     cov_early = _window_coverage(tracks, 4.0, 7.0)
-    cov_late = _window_coverage(tracks, 38.0, 45.0)  # 45s：留 1s 尾部余量
+    cov_late = _window_coverage(tracks, 70.0, 77.0)  # 77s：留 1s 尾部余量
     print(f"[e2e-m3] dim-window track coverage: early={cov_early:.0%} "
           f"(pre-OTA), late={cov_late:.0%} (post-OTA)")
     assert cov_late > cov_early + 0.10, (
@@ -369,8 +377,8 @@ def test_e2e_m3_journal_zero_loss(stack):
         merged = sorted(set(direct) | set(buffered_ids))
         dup = len(direct) + len(buffered_ids) - len(merged)
         assert dup == 0, f"frame_id 重复 {dup} 条（重复发布=非幂等）"
-        # frame_id 是 0..1249 连续序列的子集且并集跨度覆盖断网窗
-        assert merged[0] == 0 and merged[-1] == 1249, (
+        # frame_id 是 0..1999 连续序列的子集且并集跨度覆盖断网窗
+        assert merged[0] == 0 and merged[-1] == 1999, (
             f"回放帧未覆盖全序列: [{merged[0]}, {merged[-1]}]")
         gaps = [b - a for a, b in zip(merged, merged[1:], strict=False)]
         # 零丢失口径（验收②「断网 60s 恢复后数据零丢失」）：
@@ -389,7 +397,7 @@ def test_e2e_m3_journal_zero_loss(stack):
         assert all(g == 1 for g in buf_gaps), (
             f"journal 缓冲序列有缺口（断网期间丢帧）: "
             f"{[g for g in buf_gaps if g > 1]}")
-        assert buffered_ids[-1] == 1249, (
+        assert buffered_ids[-1] == 1999, (
             f"回放未到尾帧: last={buffered_ids[-1]}")
     finally:
         broker2.terminate()

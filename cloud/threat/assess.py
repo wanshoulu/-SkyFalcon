@@ -50,9 +50,19 @@ class ThreatAssessor:
     """双轴（距离+运动学）评估 + 去抖。参数见 threat-assessment.md §4。"""
 
     def __init__(self, core_points: list[tuple[float, float]],
+                 view_radius: float,
+                 speed_high_px: float = 80.0,
+                 speed_medium_px: float = 30.0,
                  approach_angle_deg: float = 30.0,
                  derank_delay_s: float = 3.0) -> None:
         self.core_points = core_points
+        # 视场半径（像素）：距离轴分母。必传——此前硬编码 400（M1
+        # 640×480 时代残留）导致 sim 1920×1080 下 dist_ratio 被放大
+        # 2.75 倍，距离轴威胁等级系统性失真（Trae 审查 #1，v1.4 修复）。
+        self.view_radius = view_radius
+        # 运动学轴阈值（px/s）——分辨率耦合参数，随场地几何下发
+        self.speed_high_px = speed_high_px
+        self.speed_medium_px = speed_medium_px
         self.approach_angle_deg = approach_angle_deg
         self.derank_delay_s = derank_delay_s
         # 去抖状态：track_id → (当前级别, 升级时间戳)
@@ -65,16 +75,14 @@ class ThreatAssessor:
             return ThreatLevel.LOW
         dist = min((track.x - cx) ** 2 + (track.y - cy) ** 2
                    for cx, cy in self.core_points) ** 0.5
-        # 视场半径：M1 像素系（640×480 的一半对角线）
-        view_radius = 400.0
-        dist_ratio = dist / view_radius
+        dist_ratio = dist / self.view_radius
         lvl_dist = classify_by_distance(dist_ratio)
 
         # 运动学轴：速度 + 朝核心分量（接近速度）
         speed = (track.vx ** 2 + track.vy ** 2) ** 0.5
-        if speed >= 80.0:
+        if speed >= self.speed_high_px:
             lvl_kin = ThreatLevel.HIGH
-        elif speed >= 30.0:
+        elif speed >= self.speed_medium_px:
             lvl_kin = ThreatLevel.MEDIUM
         else:
             lvl_kin = ThreatLevel.LOW

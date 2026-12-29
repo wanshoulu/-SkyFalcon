@@ -84,9 +84,13 @@ class BlobDetector:
         if self._rng.random() < self.miss_rate:
             return []
 
-        # ---- 4. 连通域（四邻域 BFS;ROI 裁剪后洪泛）----
-        # 性能注：全帧 BFS 19ms/帧;先 nonzero 取热像素包围盒,裁剪 ROI
-        # 后洪泛（热像素稀疏,ROI 远小于全帧,多目标时取并集包围盒）。
+        # ---- 4. 连通域（四邻域;scipy.ndimage.label C 实现）----
+        # 性能注:手写 BFS 曾是 26ms/帧(1500-2600 热像素逐个进 Python
+        # 循环,OTA 5 候选重放 1250 帧合计 ~150s,60s 等待窗口必超时);
+        # scipy.label 同语义(4-连通),实测 0.4ms/帧。结构上仍先取
+        # nonzero 包围盒裁 ROI(直接 label 全帧 0.9ms,ROI 后 0.4ms)。
+        from scipy import ndimage
+
         ys, xs = np.nonzero(hot)
         if len(ys) == 0:
             return []
@@ -94,37 +98,35 @@ class BlobDetector:
         rx0, rx1 = int(xs.min()), int(xs.max()) + 1
         roi = hot[ry0:ry1, rx0:rx1]
         roi_diff = diff[ry0:ry1, rx0:rx1]
-        roi_h, roi_w = roi.shape
-        visited = np.zeros_like(roi, dtype=bool)
+        labels, n_lab = ndimage.label(roi, structure=ndimage.generate_binary_structure(2, 1))
+        if n_lab == 0:
+            return []
+        areas = np.bincount(labels.ravel(), minlength=n_lab + 1)
+        # 噪声碎片占 label 数 ~99.9%(实测 2518 个 label 里 ≥4px 仅 1 个):
+        # find_objects 对全 label 做 C 遍历 ~5ms/帧;先按面积筛出达标
+        # label,再对其做 bbox(达标 blob 数 = 目标数,个位数)。
+        keep = np.nonzero(areas >= max(self.min_area_px, 1))[0]
+        if len(keep) == 0:
+            return []
+        keep = keep[keep > 0]  # 0 = 背景
+        if len(keep) == 0:
+            return []
+        # 只对达标 label 求 bbox: 构造「仅达标 label」的精简标记图后
+        # find_objects 复用同一 C 代码,输入已是稀疏小图
+        keep_set = np.zeros(n_lab + 1, dtype=bool)
+        keep_set[keep] = True
+        slim = keep_set[labels]
+        slim_labels, _ = ndimage.label(slim)  # 重新编号但保留连通性
+        objs = ndimage.find_objects(slim_labels)
+        slim_areas = np.bincount(slim_labels.ravel(), minlength=len(objs) + 1)
         dets: list[Detection] = []
-        for y0, x0 in zip(ys - ry0, xs - rx0, strict=True):
-            if visited[y0, x0]:
-                continue
-            # BFS 洪泛
-            stack = [(y0, x0)]
-            visited[y0, x0] = True
-            min_x = max_x = x0
-            min_y = max_y = y0
-            area = 0
-            while stack:
-                y, x = stack.pop()
-                area += 1
-                if x < min_x:
-                    min_x = x
-                if x > max_x:
-                    max_x = x
-                if y < min_y:
-                    min_y = y
-                if y > max_y:
-                    max_y = y
-                for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-                    ny, nx = y + dy, x + dx
-                    if (0 <= ny < roi_h and 0 <= nx < roi_w
-                            and roi[ny, nx] and not visited[ny, nx]):
-                        visited[ny, nx] = True
-                        stack.append((ny, nx))
+        for lab in range(1, len(objs) + 1):
+            area = int(slim_areas[lab])
             if area < self.min_area_px:
                 continue
+            sl_y, sl_x = objs[lab - 1]
+            min_y, max_y = int(sl_y.start), int(sl_y.stop) - 1
+            min_x, max_x = int(sl_x.start), int(sl_x.stop) - 1
             bw = max_x - min_x + 1
             bh = max_y - min_y + 1
             # conf: 峰值显著性(面积归一 z 分数上界截断)

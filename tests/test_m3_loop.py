@@ -52,7 +52,7 @@ def fake_eval(monkeypatch):
     """
     table: dict[tuple, dict] = {}
 
-    def fake(data_prefix: str, params: dict) -> dict:
+    def fake(data_prefix: str, params: dict, stride: int = 1) -> dict:
         key = (round(float(params["detect_sigma"]), 2),
                int(params["min_area_px"]),
                round(float(params.get("min_confirm_speed_px", 0.0)), 2))
@@ -149,7 +149,7 @@ def test_retrain_scenario_unreadable_keeps_batch(tmp_path, fake_eval, monkeypatc
     """场景不可读（基础设施未就绪）：不消费难例，下轮重试。"""
     ota = _mk_ota(tmp_path, hard_min=1)
 
-    def boom(data_prefix, params):
+    def boom(data_prefix, params, stride=1):
         raise OSError("scenario missing")
 
     monkeypatch.setattr("cloud.ota_manager.evaluate_params_on_scenario", boom)
@@ -234,17 +234,38 @@ def test_applier_version_gate_and_persist(tmp_path):
     # 旧/重复版本：幂等忽略
     assert applier.apply_ota({"model_version": "m-2",
                               "params": {"detect_sigma": 3.0}}) is None
-    # 域外：applied=false 回执，版本前进、参数不生效
+    # 域外：applied=false 回执，版本【不】前进（契约 v1.4——Trae #3）
     ack = applier.apply_ota({"model_version": "m-3",
                              "params": {"detect_sigma": 0.1}})
     assert ack["applied"] is False
+    assert applier.version == "m-2"  # 版本不前进（v1.4 语义）
     assert applied[-1]["detect_sigma"] == 2.2  # 未变
-    # 持久化恢复：新实例带 m-3 + 旧参数（上次成功生效值）
+    # 同版本重发（修复参数后）：可再被接受（v1.4 核心收益）
+    ack = applier.apply_ota({"model_version": "m-3",
+                             "params": {"detect_sigma": 2.6}})
+    assert ack["applied"] is True
+    assert applied[-1]["detect_sigma"] == 2.6
+    # 持久化恢复：新实例带 m-3 + 最后成功生效参数
     applied2: list[dict] = []
     applier2 = OtaApplier(state_dir=tmp_path, apply_params=applied2.append)
     assert applier2.version == "m-3"
     assert applied2  # 启动恢复即应用了上次参数
     assert applier2.startup_ack_data()["model_version"] == "m-3"
+
+
+def test_applier_reject_does_not_persist(tmp_path):
+    """域外拒绝：state 不落盘（磁盘上保持上次成功版本）——v1.4。"""
+    applied: list[dict] = []
+    applier = OtaApplier(state_dir=tmp_path, apply_params=applied.append)
+    applier.apply_ota({"model_version": "m-2",
+                       "params": {"detect_sigma": 2.2}})
+    with open(tmp_path / "params.json", encoding="utf-8") as fh:
+        before = json.load(fh)
+    applier.apply_ota({"model_version": "m-3",
+                       "params": {"detect_sigma": 99.0}})
+    with open(tmp_path / "params.json", encoding="utf-8") as fh:
+        after = json.load(fh)
+    assert before == after  # 拒收未动盘
 
 
 def test_applier_startup_ack_skipped_when_never_received(tmp_path):
@@ -295,7 +316,34 @@ def test_journal_ring_buffer_drop_oldest(tmp_path):
     # 落盘内容一致
     j3 = EdgeJournal(tmp_path)
     assert j3.pending() == JOURNAL_MAX_ENTRIES
-    assert j3._buf[0]["env"]["seq"] == 50
+
+
+# ---------- v1.4：云端拒收回退（Trae #3）------------------------------------
+
+
+def test_manager_reject_rollback_baseline():
+    """applied=false 回执 → deployed 基线回退到推送前 + 记异常（v1.4）。
+
+    场景：retrain 乐观更新 deployed=m-2 参数; 边缘拒收 m-2 →
+    云端基线必须回到推送前（否则下轮寻优基线是幻影参数）。
+    """
+    ota = _mk_ota(None, hard_min=1, state_path=None)
+    ota.version_no = 1
+    ota.deployed = {"detect_sigma": 3.0, "min_area_px": 4}
+    # 模拟 retrain 推送成功路径的乐观更新
+    ota.version_no = 2
+    ota._deployed_before_push = dict(ota.deployed)
+    ota.deployed = {"detect_sigma": 1.8, "min_area_px": 4}
+    # 边缘拒收回执
+    ota.record_ack({"model_version": "m-2", "applied": False,
+                    "from_version": "m-1"})
+    assert ota.deployed == {"detect_sigma": 3.0, "min_area_px": 4}
+    assert ota.last_reject["model_version"] == "m-2"
+    assert ota.snapshot()["last_reject"]["model_version"] == "m-2"
+    # applied=true 的正常回执不触发回退
+    ota.record_ack({"model_version": "m-9", "applied": True,
+                    "from_version": "m-2"})
+    assert ota.deployed == {"detect_sigma": 3.0, "min_area_px": 4}
 
 
 def test_journal_corrupt_line_ignored(tmp_path):

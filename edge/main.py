@@ -51,7 +51,17 @@ def run(data_prefix: str | None = None, broker_host: str | None = None,
     state_dir = Path(os.environ.get("SF_EDGE_STATE_DIR",
                                     Path(__file__).parent / "_state"))
     journal = EdgeJournal(state_dir)
-    bus = Bus(site=site, sensor_id=sensor_id, broker_host=host, port=port)
+
+    def on_reconnected() -> None:
+        # Trae #2 连带修复：断网恢复后立即冲刷 journal（此前只在
+        # 进程启动时 drain——「断网自治」只覆盖了断网期间不丢，
+        # 没覆盖恢复后及时补发）。
+        n = journal.drain(publish_env)
+        if n:
+            log.info("重连后 journal 冲刷 %d 条", n)
+
+    bus = Bus(site=site, sensor_id=sensor_id, broker_host=host, port=port,
+              on_reconnected=on_reconnected)
 
     # ---- M3：OTA 应用器（参数生效 = 热重建检测器）--------------------------
     def rebuild_detector(params: dict) -> None:
@@ -74,16 +84,23 @@ def run(data_prefix: str | None = None, broker_host: str | None = None,
         return bus.publish_env(topic, env, qos=qos)
 
     def on_ota(client, userdata, msg):
+        log.info("[diag] on_ota fired, topic=%s len=%d",
+                 msg.topic, len(msg.payload))
         try:
             payload = json.loads(msg.payload.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
+            log.warning("[diag] ota payload parse failed")
             return
         if payload.get("type") != "ota":
+            log.info("[diag] ota type mismatch: %s", payload.get("type"))
             return
-        ack_data = ota_applier.apply_ota(payload["data"])
+        try:
+            ack_data = ota_applier.apply_ota(payload["data"])
+        except Exception:  # noqa: BLE001 临时诊断
+            log.exception("[diag] apply_ota raised")
+            return
         if ack_data is not None:
-            publish_env(f"sf/{site}/edge/{sensor_id}/ota_ack",
-                        bus._envelope("ota_ack", ack_data), qos=1)
+            bus.publish_ack(ack_data)  # 公开方法（Trae #17 封装泄漏）
             log.info("ota_ack 发出: %s", ack_data)
 
     bus.subscribe(f"sf/{site}/cloud/ota", on_ota)
@@ -91,8 +108,7 @@ def run(data_prefix: str | None = None, broker_host: str | None = None,
     # 启动补发回执（重启后云端对账；从未收过 OTA 则跳过）
     startup_ack = ota_applier.startup_ack_data()
     if startup_ack is not None:
-        publish_env(f"sf/{site}/edge/{sensor_id}/ota_ack",
-                    bus._envelope("ota_ack", startup_ack), qos=1)
+        bus.publish_ack(startup_ack)
         log.info("启动补发 ota_ack: %s", startup_ack)
 
     # 断网 journal：恢复时冲刷积压（publish 走 bus 的同 topic）

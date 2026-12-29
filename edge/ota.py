@@ -107,7 +107,8 @@ class OtaApplier:
         """处理一条 ota.data → 生效 + 持久化；返回 ota_ack.data 或 None（忽略）。
 
         - 版本不比当前新：None（幂等忽略，不回执——云端重发由 ack 对账驱动）
-        - 参数域非法：applied=false 回执（边缘保旧参数）
+        - 参数域非法：applied=false 回执（边缘保旧参数，版本不前进——
+          契约 v1.4：同版本重发（修复参数后）可再被接受）
         - 正常：apply_params 回调 → applied=true 回执
         """
         try:
@@ -124,9 +125,10 @@ class OtaApplier:
         from_version = self.version
         params = data.get("params", {})
         if not self.validate_params(params):
-            # 记账不生效：版本仍前进（防重复下发同版本），参数保持旧
-            self.version = data["model_version"]
-            self._save(self._current_params())
+            # 契约 v1.4：域外拒绝不消耗版本号——版本保持当前值，
+            # 不落盘。同版本重发（参数修复后）满足 incoming > current
+            # 可再被接受；防重复下发由云端版本对账承担，不由边缘
+            # 预支版本号承担（否则云端对账永远认为已生效）。
             return {"model_version": data["model_version"], "applied": False,
                     "from_version": from_version}
         self.version = data["model_version"]
