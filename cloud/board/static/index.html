@@ -126,6 +126,12 @@
 <body>
 <header>
   <h1><span class="logo">🦅</span>SkyFalcon 空情大屏 <small class="sub">M1 POC</small></h1>
+  <div class="view-toggle" style="display:flex;gap:.25rem;margin-left:1rem">
+    <a href="/" aria-current="page"
+       style="font-size:.75rem;padding:.25rem .625rem;border-radius:.375rem;text-decoration:none;color:#ffffff;background:#84b745">战术视图</a>
+    <a href="/3d.html"
+       style="font-size:.75rem;padding:.25rem .625rem;border-radius:.375rem;text-decoration:none;color:#71717a">三维态势</a>
+  </div>
   <div class="user-box">
     <span class="user" id="user-badge"></span>
     <a href="#" id="logout-link" onclick="doLogout(event)">登出</a>

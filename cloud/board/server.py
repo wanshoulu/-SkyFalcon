@@ -201,9 +201,28 @@ def create_app() -> FastAPI:
     # ── 静态页路由（ADR-006：登录页 + 大屏页）──────────
     static_dir = Path(__file__).parent / "static"
 
+    # 3D 态势视图资产（board.md §7）：
+    #   /static/3d/… 底图纹理（入 git）；/vendor/… CesiumJS 发行包
+    #   （不入 git，tools/fetch_cesium.ps1 拉取，check_dir 容忍未安装）。
+    #   JS 资产本身不含数据，公开路由；页面 /3d.html 走与 / 相同的鉴权门。
+    from fastapi.staticfiles import StaticFiles
+    app.mount("/static", StaticFiles(directory=static_dir, check_dir=False),
+              name="board-static")
+    app.mount("/vendor", StaticFiles(directory=static_dir / "vendor", check_dir=False),
+              name="board-vendor")
+
     @app.get("/login.html")
     async def login_page() -> FileResponse:
         return FileResponse(static_dir / "login.html")
+
+    @app.get("/3d.html")
+    async def board3d(request: Request) -> Response:
+        if not auth_enabled:
+            return FileResponse(static_dir / "3d.html")
+        user = auth.verify_cookie(request.cookies.get(auth.COOKIE_NAME))
+        if user is None:
+            return RedirectResponse(url="/login.html", status_code=302)
+        return FileResponse(static_dir / "3d.html")
 
     @app.get("/")
     async def root(request: Request) -> Response:

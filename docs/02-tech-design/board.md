@@ -53,6 +53,14 @@ board 每收到一条 track 消息：`lag = wall_now - wall_of(ts)`（含 REPLAY
 | board 重启 | 历史丢失 | ring buffer 本来就只有 30s；事件流可接受重置（M1 无持久化要求） |
 | 告警风暴 | 列表淹没 | 按航迹折叠 + level 过滤器 |
 
-## 7. 与契约关系
+## 7. 三维态势视图（`3d.html`，2026-12-29）
+
+- **选型：CesiumJS 1.148（本地 vendor，不自建 3D、不用 Cesium ion 云）**。调研结论（2026-12-29）：候选为 Three.js（自由但空情地基全要自砌）、Cesium（自带 WGS84 椭球/经纬度/地形/时间轴）、MapLibre GL（3D 建筑强但倾斜视角弱）、deck.gl（大点云好但场景语义弱）。反制场景需要「经纬度站得住 + 传感器视锥 + 航迹时间回放」，Cesium 地理语义最对口；Three.js 需自建坐标系反而违背坐标诚实原则。许可证 Apache-2.0（OK），但默认构建会连 Cesium ion 云——已用 `creditContainer` 去版权条 + 全 vendor 本地化 + 无 ion token，**零外连**（netlog 验证仅请求 127.0.0.1）。
+- **坐标诚实**：真实传感器数据无海拔/经纬度，edge/回放帧是像素坐标（480×270）+ z=0 平面。3D 视图不虚构海拔——把像素域线性映射到站点局部平面（ENU 风格），飞行高度展示为「检测像素面积→示意高度」（文档明示这是示意，非测量值）。`3d.html` 顶部 HUD 有数据诚实标注。
+- **部署形态**：`cloud/board/static/vendor/cesium/`（约 21MB，`.gitignore`d，`tools/fetch_cesium.py` 一键拉取校验）+ `static/3d.html` + server 挂 `/static`、`/vendor`、`/3d.html` 三路由（鉴权同 `/`）。`index.html` 页头可切换战术/三维两视图。
+- **验证方法**：Chrome headless `--screenshot`（30s 超时等 Cesium JS 全载）+ PIL 像素分析（网格灰线/站点绿/告警红/琥珀计数）替代 vision API（外部限速时）；netlog `URL_REQUEST_START_JOB` 确认零外连。
+- **已知限制**：headless 截图需 30s（5.8MB 主 JS + 慢本地 loopback，疑似 uvicorn 事件循环忙，e2e 场景无此问题）；SSE 长连接页禁用 `--virtual-time-budget`（死锁）。
+
+## 8. 与契约关系
 
 消费 track/alert/heartbeat 三类消息（contracts-v1 §4/§5/§6）；不产生任何消息。

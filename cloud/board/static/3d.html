@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SkyFalcon 空情大屏 · 三维态势</title>
+<!-- 三维态势视图（board.md §7）。选型：CesiumJS 1.148（Apache-2.0），
+     离线部署：SingleTileImageryProvider + 椭球地形，无 ion token。
+     vendor 由 tools/fetch_cesium.ps1 拉取（不进 git）。 -->
+<link rel="stylesheet" href="/vendor/cesium/Widgets/widgets.css">
+<style>
+  /* 设计语言对齐 ADR-006（Ontology-plus 白底浅色系，与 index.html 同 token）。
+     3D 场景本身是主角：白底、zinc 网格、NVIDIA 绿强调；无天空盒/大气，
+     椭球融入页面底色，读作「工程沙盘」而非「地球」。
+     坐标语义诚实性：目标位于站点海拔 50m 等高平面（mono EO/IR 无测高，
+     geo.py 标定 alt0_m=50），垂线=到地面投影，非真实高度。 */
+  :root {
+    --bg: #ffffff;
+    --panel: #f4f4f5;
+    --border: #e4e4e7;
+    --border-strong: #d4d4d8;
+    --text: #18181b;
+    --secondary: #71717a;
+    --heading: #18181b;
+    --accent: #84b745;
+    --accent-hover: #76a63c;
+    --on-accent: #ffffff;
+    --warn: #e0a800;
+    --danger: #d93a3a;
+    --ok: #84b745;
+    --shadow: 0 2px 8px rgba(24, 24, 27, .08);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text",
+                 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    font-weight: 450;
+    height: 100vh;
+    display: grid;
+    grid-template-columns: 1fr 340px;
+    grid-template-rows: 52px 1fr 150px;
+    gap: .5rem;
+    padding: .5rem;
+    overflow: hidden;
+  }
+  header {
+    grid-column: 1 / 3;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: .5rem;
+    padding: 0 16px;
+    box-shadow: var(--shadow);
+  }
+  header h1 { font-size: 1.125rem; font-weight: 600; color: var(--heading); }
+  header h1 .logo { margin-right: .375rem; }
+  header .sub { color: var(--secondary); font-weight: 450; }
+  .view-toggle { display: flex; gap: .25rem; margin-left: 1rem; }
+  .view-toggle a {
+    font-size: .75rem; padding: .25rem .625rem; border-radius: .375rem;
+    text-decoration: none; color: var(--secondary); border: 1px solid transparent;
+  }
+  .view-toggle a:hover { color: var(--accent-hover); }
+  .view-toggle a[aria-current="page"] {
+    color: var(--on-accent); background: var(--accent);
+  }
+  header .conn { font-size: .75rem; margin-left: .875rem; }
+  .conn-ok { color: var(--ok); }
+  .conn-bad { color: var(--danger); }
+  .user-box { display: flex; align-items: center; gap: .75rem; font-size: .75rem; }
+  .user-box .user { color: var(--secondary); }
+  .user-box a { color: var(--secondary); text-decoration: none; }
+  .user-box a:hover { color: var(--accent-hover); }
+  #cesium-wrap {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: .5rem;
+    position: relative;
+    overflow: hidden;
+    box-shadow: var(--shadow);
+  }
+  #cesium-container { position: absolute; inset: 0; }
+  #cesium-container .cesium-viewer, #cesium-container .cesium-widget {
+    width: 100%; height: 100%;
+  }
+  /* Cesium 默认黑工具条与浅色系冲突：隐藏（交互用右键拖拽/滚轮） */
+  #cesium-container .cesium-viewer-bottom { display: none; }
+  #cesium-container .cesium-viewer-toolbar { display: none; }
+  .scene-hud {
+    position: absolute; top: .75rem; right: .75rem;
+    display: flex; gap: .375rem; z-index: 5;
+  }
+  .scene-hud button {
+    font: inherit; font-size: .75rem; font-weight: 500;
+    padding: .3rem .7rem; border-radius: .375rem;
+    border: 1px solid var(--border-strong); background: rgba(255,255,255,.92);
+    color: var(--text); cursor: pointer; box-shadow: var(--shadow);
+  }
+  .scene-hud button:hover { border-color: var(--accent); color: var(--accent-hover); }
+  .legend {
+    position: absolute; left: .75rem; bottom: .75rem; z-index: 5;
+    font-size: .6875rem; color: var(--secondary); line-height: 1.6;
+    background: rgba(255,255,255,.92); border: 1px solid var(--border);
+    border-radius: .375rem; padding: .4rem .6rem; box-shadow: var(--shadow);
+  }
+  .legend .k { display: inline-block; width: 10px; height: 10px;
+                border-radius: 50%; margin-right: 5px; vertical-align: -1px; }
+  .scene-note {
+    position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    z-index: 6; max-width: 420px; text-align: center;
+    background: var(--panel); border: 1px solid var(--border-strong);
+    border-radius: .5rem; padding: 1rem 1.25rem; font-size: .8125rem;
+    color: var(--text); box-shadow: var(--shadow); display: none;
+  }
+  .scene-note code {
+    font-family: Consolas, monospace; font-size: .75rem;
+    background: #fff; border: 1px solid var(--border);
+    border-radius: .25rem; padding: .1rem .35rem; display: inline-block; margin-top: .5rem;
+  }
+  aside {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: .5rem;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    box-shadow: var(--shadow);
+  }
+  aside h2 {
+    font-size: .8125rem; font-weight: 600; padding: .5rem .75rem;
+    border-bottom: 1px solid var(--border); color: var(--secondary); flex: none;
+  }
+  #alerts { flex: 1; overflow-y: auto; padding: .5rem .75rem; font-size: .75rem; }
+  .alert {
+    padding: .375rem .5rem; margin-bottom: .375rem; border-radius: .375rem;
+    background: rgba(224, 168, 0, .12); border-left: 3px solid var(--warn);
+  }
+  .alert.high { background: #fdecec; border-left-color: var(--danger); }
+  .alert .meta { color: var(--secondary); font-size: .6875rem; margin-top: 2px; }
+  footer {
+    grid-column: 1 / 3;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: .5rem;
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: .5rem; padding: .625rem .875rem; align-items: center;
+    box-shadow: var(--shadow);
+  }
+  .metric { text-align: center; }
+  .metric .label { font-size: .6875rem; color: var(--secondary); margin-bottom: .25rem; }
+  .metric .value { font-size: 1.375rem; font-weight: 600; color: var(--heading); }
+  .metric .value small { font-size: .6875rem; font-weight: 400; color: var(--secondary); }
+  .value.danger { color: var(--danger); }
+  .value.warn { color: var(--warn); }
+  .value.ok { color: var(--ok); }
+</style>
+</head>
+<body>
+<header>
+  <div style="display:flex;align-items:center">
+    <h1><span class="logo">🦅</span>SkyFalcon 空情大屏 <small class="sub">三维态势</small></h1>
+    <nav class="view-toggle">
+      <a href="/">战术视图</a>
+      <a href="/3d.html" aria-current="page">三维态势</a>
+    </nav>
+  </div>
+  <div class="user-box">
+    <span class="user" id="user-badge"></span>
+    <a href="#" id="logout-link" onclick="doLogout(event)">登出</a>
+    <div class="conn" id="conn">connecting…</div>
+  </div>
+</header>
+<div id="cesium-wrap">
+  <div id="cesium-container"></div>
+  <div class="scene-hud">
+    <button id="btn-reset" title="回到默认斜视视角">复位视角</button>
+    <button id="btn-top" title="垂直俯视站点">俯瞰</button>
+  </div>
+  <div class="legend">
+    <span class="k" style="background:#84b745"></span>巡航
+    <span class="k" style="background:#e0a800;margin-left:.5rem"></span>高速(&gt;300px/s)
+    <span class="k" style="background:#d93a3a;margin-left:.5rem"></span>告警<br>
+    虚垂线 = 50m 等高平面投影（mono EO/IR 无测高）· 虚矩形 = EO/IR 视场投影
+  </div>
+  <div class="scene-note" id="vendor-note">
+    <b>CesiumJS 未安装</b><br>
+    三维视图依赖 vendor 资产（约 65MB，不入 git）。在本仓库根目录执行：<br>
+    <code>tools\fetch_cesium.ps1</code>
+  </div>
+</div>
+<aside>
+  <h2>威胁告警</h2>
+  <div id="alerts"><div style="color:var(--secondary);padding:12px">等待 SSE 事件流…</div></div>
+</aside>
+<footer>
+  <div class="metric"><div class="label">活动航迹</div><div class="value" id="m-tracks">0</div></div>
+  <div class="metric"><div class="label">累计告警</div><div class="value" id="m-alerts">0</div></div>
+  <div class="metric"><div class="label">回放延迟 P95</div><div class="value" id="m-p95">—<small> ms</small></div></div>
+  <div class="metric"><div class="label">延迟样本数</div><div class="value" id="m-n">0</div></div>
+</footer>
+
+<script src="/vendor/cesium/Cesium.js"
+        onerror="document.getElementById('vendor-note').style.display='block'"></script>
+<script>
+"use strict";
+/* ────────────────────────────────────────────────────────────────
+ * 数据模型与 2D 视图共用 /api/situation + /api/events（契约 §4），
+ * 目标位置直接用 track.geo（fusion/geo.py 服务端换算，v1.1 §4a）。
+ * 站点标定常量与 cloud/fusion/geo.py SITE_CALIB、
+ * tools/gen_board3d_assets.py 保持一致（GRID_M=300 底图半径）：
+ * 改站点先改 geo.py，再同步两处前端常量。
+ * ──────────────────────────────────────────────────────────────── */
+const SITE = { lat: 39.9042, lon: 116.4074, alt: 50.0, mPerPx: 0.05 };
+const IMG_W_PX = 1920, IMG_H_PX = 1080;          // au410/合成场景像素系
+const GRID_M = 300;                              // 底图半径（=gen_board3d_assets.py）
+const FOV_HALF_E = IMG_W_PX * SITE.mPerPx / 2;   // 视场投影半宽 48m
+const FOV_HALF_N = IMG_H_PX * SITE.mPerPx / 2;   // 视场投影半高 27m
+const TRAIL_SEC = 6;                             // 与 2D 视图同口径
+const M_PER_DEG = 111320;
+
+const GREEN = "#84b745", AMBER = "#e0a800", RED = "#d93a3a",
+      ZINC4 = "#a1a1aa", ZINC5 = "#71717a";
+
+/* 运行态：trackId → {geo, vx, vy, quality, lastSeen} */
+const tracks = new Map();
+/* trackId → [{cart, at}]（墙钟时间，回放轮重启自动失效 6s） */
+const trails = new Map();
+/* trackId → 告警消退时刻（ms） */
+const alertUntil = new Map();
+let alertCount = 0;
+
+/* ── 场景几何换算 ───────────────────────────────────────────── */
+const dLat = m => m / M_PER_DEG;
+const dLon = m => m / (M_PER_DEG * Math.cos(SITE.lat * Math.PI / 180));
+const at = (eastM, northM, alt) =>
+  Cesium.Cartesian3.fromDegrees(SITE.lon + dLon(eastM), SITE.lat + dLat(northM), alt);
+
+/* ── Cesium 初始化（离线：单贴图 + 椭球，无 ion）──────────── */
+const viewer = new Cesium.Viewer("cesium-container", {
+  baseLayer: false,            // 不请求 Cesium ion 默认影像（免 token）
+  baseLayerPicker: false, geocoder: false, homeButton: false,
+  sceneModePicker: false, navigationHelpButton: false, animation: false,
+  timeline: false, fullscreenButton: false, infoBox: true,
+  selectionIndicator: true,
+});
+
+/* 椭球底色 = 页面 zinc-100，场景白底无天空盒（工程沙盘观感） */
+viewer.scene.globe.baseColor = Cesium.Color.fromCssColorString("#f4f4f5");
+viewer.scene.globe.enableLighting = false;
+viewer.scene.backgroundColor = Cesium.Color.fromCssColorString("#ffffff");
+viewer.scene.skyBox.show = false;
+viewer.scene.sun.show = false;
+viewer.scene.moon.show = false;
+viewer.scene.skyAtmosphere.show = false;
+viewer.scene.fog.enabled = false;
+
+/* 站点 ±GRID_M 单贴图地面网格（tools/gen_board3d_assets.py 产物） */
+viewer.imageryLayers.addImageryProvider(new Cesium.SingleTileImageryProvider({
+  url: "/static/3d/ground_grid.png",
+  rectangle: Cesium.Rectangle.fromDegrees(
+    SITE.lon - dLon(GRID_M), SITE.lat - dLat(GRID_M),
+    SITE.lon + dLon(GRID_M), SITE.lat + dLat(GRID_M)),
+}));
+
+/* ── 站点与 EO/IR 视场投影（geo.py 标定假设的忠实呈现）───── */
+viewer.entities.add({
+  position: new Cesium.CallbackProperty(() => at(0, 0, SITE.alt), false),
+  point: {
+    pixelSize: 7, color: Cesium.Color.fromCssColorString(GREEN),
+    outlineColor: Cesium.Color.WHITE, outlineWidth: 2,
+  },
+  label: {
+    text: "EO/IR-01 站点",
+    font: "12px Consolas, monospace",
+    fillColor: Cesium.Color.fromCssColorString(ZINC5),
+    pixelOffset: new Cesium.Cartesian2(14, -14),
+    showBackground: true, backgroundColor: Cesium.Color.WHITE.withAlpha(.85),
+  },
+});
+/* 视场地面投影：96m×54m 半透明矩形（虚线描边） */
+viewer.entities.add({
+  rectangle: {
+    coordinates: Cesium.Rectangle.fromDegrees(
+      SITE.lon - dLon(FOV_HALF_E), SITE.lat - dLat(FOV_HALF_N),
+      SITE.lon + dLon(FOV_HALF_E), SITE.lat + dLat(FOV_HALF_N)),
+    material: Cesium.Color.fromCssColorString(GREEN).withAlpha(.05),
+    outline: true, outlineColor: Cesium.Color.fromCssColorString(GREEN).withAlpha(.7),
+  },
+});
+/* 相机位（50m）到视场四角的连线束：读作「这片地面是相机看到的」 */
+viewer.entities.add({
+  polyline: {
+    positions: (() => {
+      const cam = at(0, 0, SITE.alt);
+      const cs = [at(-FOV_HALF_E, -FOV_HALF_N, 0), at(FOV_HALF_E, -FOV_HALF_N, 0),
+                  at(FOV_HALF_E, FOV_HALF_N, 0), at(-FOV_HALF_E, FOV_HALF_N, 0)];
+      return [cam, cs[0], cam, cs[1], cam, cs[2], cam, cs[3]];
+    })(),
+    width: 1,
+    material: new Cesium.PolylineDashMaterialProperty(
+      { color: Cesium.Color.fromCssColorString(GREEN).withAlpha(.5) }),
+  },
+});
+
+/* ── 航迹实体（per track，CallbackProperty 逐帧取当前态）──── */
+const entityByTrack = new Map();
+
+function trackColor(t, id) {
+  const alerted = (alertUntil.get(id) || 0) > performance.now();
+  if (alerted) return RED;
+  const spd = Math.hypot(t.vx, t.vy);
+  return spd > 300 ? AMBER : GREEN;
+}
+
+function upsertTrack(d) {
+  if (!d.geo || typeof d.geo.lat !== "number") return;  // 无 geo 则不出现在 3D
+  tracks.set(d.track_id, {
+    geo: d.geo, vx: d.state.vx, vy: d.state.vy, quality: d.quality,
+  });
+  if (!entityByTrack.has(d.track_id)) entityByTrack.set(d.track_id, buildEntity(d.track_id));
+}
+
+function buildEntity(id) {
+  const posOf = () => {
+    const t = tracks.get(id);
+    if (!t) return at(0, 0, SITE.alt);
+    return Cesium.Cartesian3.fromDegrees(t.geo.lon, t.geo.lat, t.geo.alt_m);
+  };
+  const trailOf = () => {
+    const tr = trails.get(id);
+    return tr ? tr.map(p => p.cart) : [];
+  };
+  return viewer.entities.add({
+    position: new Cesium.CallbackProperty(posOf, false),
+    point: {
+      pixelSize: new Cesium.CallbackProperty(() => {
+        const base = 9;
+        const alerted = (alertUntil.get(id) || 0) > performance.now();
+        return alerted ? base + 4 * Math.abs(Math.sin(performance.now() / 280)) : base;
+      }, false),
+      color: new Cesium.CallbackProperty(
+        () => Cesium.Color.fromCssColorString(trackColor(tracks.get(id) || {vx:0,vy:0}, id)), false),
+      outlineColor: Cesium.Color.WHITE, outlineWidth: 2,
+    },
+    label: {
+      text: new Cesium.CallbackProperty(() => {
+        const t = tracks.get(id);
+        if (!t) return id;
+        const spd = Math.hypot(t.vx, t.vy);
+        return `${id} ${spd.toFixed(0)}px/s q=${(t.quality ?? 0).toFixed(1)}`;
+      }, false),
+      font: "12px Consolas, monospace",
+      fillColor: new Cesium.CallbackProperty(
+        () => Cesium.Color.fromCssColorString(trackColor(tracks.get(id) || {vx:0,vy:0}, id)), false),
+      pixelOffset: new Cesium.Cartesian2(14, -14),
+      showBackground: true, backgroundColor: Cesium.Color.WHITE.withAlpha(.85),
+      scaleByDistance: new Cesium.NearFarScalar(150, 1.0, 900, .45),
+      distanceDisplayCondition: new Cesium.DistanceDisplayCondition(0, 1500),
+    },
+    /* 尾迹：等高平面上的三维折线（墙钟 6s 滚动窗，同 2D 口径） */
+    polyline: {
+      positions: new Cesium.CallbackProperty(trailOf, false),
+      width: 2,
+      material: new Cesium.CallbackProperty(
+        () => Cesium.Color.fromCssColorString(trackColor(tracks.get(id) || {vx:0,vy:0}, id)).withAlpha(.55), false),
+    },
+  });
+}
+
+/* 垂线与地面投影点：单独实体（polyline 只能一条/实体） */
+const dropByTrack = new Map();
+function upsertDrop(id) {
+  if (dropByTrack.has(id)) return;
+  const g = () => {
+    const t = tracks.get(id);
+    if (!t) return { c: null, up: null };
+    const up = Cesium.Cartesian3.fromDegrees(t.geo.lon, t.geo.lat, t.geo.alt_m);
+    const dn = Cesium.Cartesian3.fromDegrees(t.geo.lon, t.geo.lat, 0);
+    return { up, dn };
+  };
+  dropByTrack.set(id, [
+    viewer.entities.add({
+      polyline: {
+        positions: new Cesium.CallbackProperty(() => {
+          const { up, dn } = g(); return up && dn ? [up, dn] : [];
+        }, false),
+        width: 1,
+        material: new Cesium.PolylineDashMaterialProperty(
+          { color: Cesium.Color.fromCssColorString(ZINC4).withAlpha(.7) }),
+      },
+    }),
+    viewer.entities.add({
+      position: new Cesium.CallbackProperty(() => {
+        const { dn } = g(); return dn || at(0, 0, 0);
+      }, false),
+      point: {
+        pixelSize: 4,
+        color: Cesium.Color.fromCssColorString(ZINC4).withAlpha(.6),
+      },
+    }),
+  ]);
+}
+
+/* 回放轮重启/航迹消亡：以 /api/situation 为准做实体回收 */
+function reconcile(tracksLive) {
+  for (const id of [...entityByTrack.keys()]) {
+    if (!tracksLive.has(id)) {
+      viewer.entities.remove(entityByTrack.get(id));
+      viewer.entities.remove(dropByTrack.get(id)[0]);
+      viewer.entities.remove(dropByTrack.get(id)[1]);
+      entityByTrack.delete(id); dropByTrack.delete(id); trails.delete(id);
+    }
+  }
+}
+
+/* ── 数据接入（与 2D 同：SSE 即时 + situation 秒级对账）──── */
+function ingestTrack(d) {
+  upsertTrack(d);
+  upsertDrop(d.track_id);
+  const t = tracks.get(d.track_id);
+  if (t) {
+    const tr = (trails.get(d.track_id) || (trails.set(d.track_id, []), trails.get(d.track_id)));
+    tr.push({ cart: Cesium.Cartesian3.fromDegrees(t.geo.lon, t.geo.lat, t.geo.alt_m),
+              at: performance.now() });
+    while (tr.length && performance.now() - tr[0].at > TRAIL_SEC * 1000) tr.shift();
+    if (tr.length > 120) tr.splice(0, tr.length - 120);
+  }
+}
+
+function refreshSituation() {
+  fetch("/api/situation").then(r => r.json()).then(s => {
+    const live = new Map();
+    for (const t of (s.tracks || [])) { live.set(t.track_id, t); ingestTrack(t); }
+    reconcile(live);
+    alertCount = s.alert_count || 0;
+    const lag = s.lag || {};
+    const p95 = lag.p95 || 0;
+    document.getElementById("m-tracks").textContent = live.size;
+    document.getElementById("m-alerts").textContent = alertCount;
+    const el = document.getElementById("m-p95");
+    el.innerHTML = (p95 ? p95.toFixed(0) : "—") + "<small> ms</small>";
+    el.className = "value " + (p95 > 500 ? "danger" : p95 > 250 ? "warn" : "ok");
+    document.getElementById("m-n").textContent = lag.n || 0;
+  }).catch(() => {});
+}
+
+function addAlert(a) {
+  if (a.track_id) alertUntil.set(a.track_id, performance.now() + 8000);
+  const box = document.getElementById("alerts");
+  if (box.firstChild && box.firstChild.style && box.firstChild.style.color) box.innerHTML = "";
+  const div = document.createElement("div");
+  div.className = "alert" + ((a.level === "high" || a.level === "critical") ? " high" : "");
+  div.innerHTML = `<b>${esc(a.level)}</b> ${esc(a.track_id)} · ${esc(a.reason || "")}
+    <div class="meta">${esc(a.ts || "")}</div>`;
+  box.prepend(div);
+  while (box.children.length > 20) box.removeChild(box.lastChild);
+}
+function esc(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g,
+    c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function connectSSE() {
+  const es = new EventSource("/api/events");
+  const badge = document.getElementById("conn");
+  es.onopen = () => { badge.textContent = "SSE connected"; badge.className = "conn conn-ok"; };
+  es.onerror = () => {
+    badge.textContent = "SSE reconnecting…"; badge.className = "conn conn-bad";
+    es.close(); setTimeout(connectSSE, 2000);
+  };
+  es.onmessage = ev => {
+    try {
+      const msg = JSON.parse(ev.data);
+      if (msg.type === "track") ingestTrack(msg.data);
+      else if (msg.type === "alert") addAlert(msg.data);
+    } catch (e) { /* 忽略坏帧 */ }
+  };
+}
+connectSSE();
+setInterval(refreshSituation, 1000);
+refreshSituation();
+
+/* ── 视角控制 ──────────────────────────────────────────────── */
+function setView(topDown) {
+  viewer.camera.cancelFlight();
+  if (topDown) {
+    viewer.camera.setView({
+      destination: Cesium.Cartesian3.fromDegrees(SITE.lon, SITE.lat, 700),
+      orientation: { heading: 0, pitch: Cesium.Math.toRadians(-90), roll: 0 },
+    });
+  } else {
+    viewer.camera.setView({
+      destination: Cesium.Cartesian3.fromDegrees(SITE.lon, SITE.lat - dLat(380), 360),
+      orientation: { heading: 0, pitch: Cesium.Math.toRadians(-47), roll: 0 },
+    });
+  }
+}
+document.getElementById("btn-reset").onclick = () => setView(false);
+document.getElementById("btn-top").onclick = () => setView(true);
+setView(false);
+
+/* 会话徽标 + 登出（同 index.html） */
+async function doLogout(ev) {
+  ev.preventDefault();
+  try { await fetch("/api/logout", { method: "POST" }); } catch (e) {}
+  location.replace("/login.html");
+}
+fetch("/api/session").then(r => {
+  if (r.status === 401) { location.replace("/login.html"); return null; }
+  return r.json();
+}).then(s => {
+  if (s) document.getElementById("user-badge").textContent = "👤 " + (s.user || "");
+}).catch(() => {});
+</script>
+</body>
+</html>

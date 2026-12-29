@@ -37,3 +37,6 @@ tmp/
 pytest-of-*/
 
 edge/_state/
+
+# 3D 态势视图的 CesiumJS vendor（~65MB 解包资产，tools/fetch_cesium.ps1 按需拉取）
+cloud/board/static/vendor/
