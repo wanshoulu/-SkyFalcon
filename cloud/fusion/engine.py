@@ -184,11 +184,19 @@ class FusionEngine:
         self._last_ts: dict[str, datetime] = {}  # 逐传感器 OOSM 基准（§8.1）
 
     def reset_time(self) -> None:
-        """新回放会话：清时间基准。
+        """新回放会话：清时间基准 + 冻结航迹全清。
 
-        旧航迹按 delete_after_s 自然 coast 出清；新会话目标起新 track_id。
+        旧实现只清 _last_ts，赌「旧航迹按 delete_after_s 自然 coast
+        出清」——错：新会话 ts 跳回起点后，旧航迹 last_update 相对新
+        ts 在「未来」，miss_s < 0，消亡条件 miss_s > delete_after_s
+        永不满足 → 旧轨冻结永生，每轮回放累积一批（实测 18 分钟堆
+        115 条鬼影，云端持续 publish 回大屏）。会话语义 = 新世界：
+        航迹全清；track_id 单调计数保留（契约 §4），新会话起新 id。
         """
         self._last_ts = {}
+        self._tracks.clear()
+        self._meta.clear()
+        self._coast.clear()
 
     def feed_detect(self, msg: dict) -> list[FusedTrack]:
         """输入一条 detect 消息 → 输出当前 active 航迹。

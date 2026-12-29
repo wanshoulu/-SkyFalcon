@@ -36,6 +36,7 @@ $env:SF_BOARD_PORT = "$BoardPort"
 $env:SF_REPLAY_SPEED = "1.0"
 $env:SF_AUTH = "off"                 # 演示旁路登录; 生产/容器栈默认 on
 $env:SF_OTA_HARD_MIN = "999"         # 演示不触发 OTA 重训
+$env:SF_MIN_CONFIRM_SPEED_PX = "0.8" # v1.3 静态杂波抑制(au410 校准;真实 IR 段必开)
 $env:SF_DATA_PREFIX = $Prefix
 $env:PYTHONIOENCODING = "utf-8"
 Start-Process -FilePath $PY -ArgumentList "-X","utf8","-m","cloud.main" -WindowStyle Hidden

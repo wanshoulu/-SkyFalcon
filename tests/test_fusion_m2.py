@@ -95,6 +95,52 @@ def test_meas_r_rejects_bad_cov_fallback() -> None:
     assert r[0] > 0 and r[1] > 0
 
 
+# ---- 回放会话回跳：冻结航迹清空（v0.3 修复） ----------------------------------
+
+def test_session_reset_clears_frozen_tracks() -> None:
+    """回放循环重启（ts 跳回起点）→ reset_time() 冻结轨全清。
+
+    v0.3 前回归：reset_time 只清 OOSM 基准，旧轨 last_update 相对新
+    时间轴在「未来」，miss_s < 0 → 永不满足 delete_after_s → 每轮回放
+    冻结一批死轨（演示栈实测 18 分钟堆 115 条鬼影，云端持续 publish
+    回大屏）。修复语义：会话 = 新世界，航迹全清；track_id 全局单调
+    保留（契约 §4），新会话起新 id。
+    """
+    eng = FusionEngine()
+    # 第一轮：4 帧确认一条轨
+    for i, x in enumerate((100.0, 105.0, 110.0, 115.0)):
+        eng.feed_detect(_detect("eo-ir-01", i * 0.2, [_bbox_det(x, 100.0)]))
+    first = eng.active_tracks()
+    assert [t.track_id for t in first] == ["T1"]
+
+    # 回放重启：主循环检测 ts 大幅回跳（SESSION_RESET_S）→ reset_time
+    eng.reset_time()
+    assert eng.active_tracks() == [], "冻结轨应全清"
+
+    # 新会话：目标重飞 → 新轨，id 单调（> 旧 id）
+    for i, x in enumerate((200.0, 205.0, 210.0, 215.0)):
+        tracks = eng.feed_detect(
+            _detect("eo-ir-01", 0.04 + i * 0.2, [_bbox_det(x, 300.0)]))
+    assert [t.track_id for t in tracks] == ["T2"]
+    assert int(tracks[0].track_id[1:]) > 1, "track_id 必须全局单调"
+
+
+def test_frozen_track_without_reset_never_expires() -> None:
+    """回归护栏：不 reset 时，ts 倒流后旧轨 miss_s<0 永不过期。
+
+    这条测试钉住根因行为（消亡条件对负 miss_s 失效），证明
+    reset_time 清空是必要修复而非风格选择。
+    """
+    eng = FusionEngine(delete_after_s=1.5)
+    for i, x in enumerate((100.0, 105.0, 110.0)):
+        eng.feed_detect(_detect("eo-ir-01", 10.0 + i * 0.2, [_bbox_det(x, 100.0)]))
+    # ts 回跳（新轮 0.04s 起）但未 reset：旧轨 last_update=10.4s 在未来
+    eng.feed_detect(_detect("eo-ir-01", 0.04, [_bbox_det(500.0, 500.0)]))
+    eng.feed_detect(_detect("eo-ir-01", 2.0, [_bbox_det(505.0, 505.0)]))
+    # T1 冻结未被 delete_after_s 出清（miss_s 负 → 条件永不成立）
+    assert any(t.track_id == "T1" for t in eng.active_tracks())
+
+
 # ---- 逐传感器 OOSM 与声学滞后 ------------------------------------------------
 
 def test_acoustic_lag_not_dropped() -> None:
