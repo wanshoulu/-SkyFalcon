@@ -60,6 +60,31 @@ def test_static_board_page(client: TestClient) -> None:
     assert "EventSource" in r.text  # SSE 客户端存在
 
 
+def test_static_3d_page_material_guard(client: TestClient) -> None:
+    """3D 页防降级守卫（P0 回归，2026-12-30 实测踩坑）。
+
+    polyline.material 必须是 MaterialProperty（有 getType()）；直接放
+    CallbackProperty 会让 Cesium 实体可视化器取材质类型时抛 TypeError
+    → 渲染循环崩溃、画面定格在首帧，动态态势全部失效（Cesium 1.148）。
+    静态截图验收抓不到这类动态错误，故在源文本层加反模式守卫。
+    """
+    r = client.get("/3d.html")
+    assert r.status_code == 200
+    assert "Cesium" in r.text
+    # 反模式回归守卫：material 直接接 CallbackProperty
+    assert "material: new Cesium.CallbackProperty(" not in r.text
+    # 正确用法：ColorMaterialProperty 包 CallbackProperty（保留动态色）
+    assert "new Cesium.ColorMaterialProperty(new Cesium.CallbackProperty(" in r.text
+
+
+def test_static_3d_page_fov_outline_guard(client: TestClient) -> None:
+    """FOV 视场矩形的 outline 需要显式 height:0（贴地矩形 outline 会被
+    Cesium 静默禁用，图例承诺的视场描边实际不渲染）。"""
+    r = client.get("/3d.html")
+    flat = r.text.replace("\r\n", "\n")  # 行尾无关（仓库文件为 CRLF）
+    assert "height: 0,\n    outline: true" in flat
+
+
 def test_situation_empty(client: TestClient) -> None:
     r = client.get("/api/situation")
     assert r.status_code == 200

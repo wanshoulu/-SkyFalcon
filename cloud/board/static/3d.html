@@ -291,6 +291,8 @@ viewer.entities.add({
       SITE.lon - dLon(FOV_HALF_E), SITE.lat - dLat(FOV_HALF_N),
       SITE.lon + dLon(FOV_HALF_E), SITE.lat + dLat(FOV_HALF_N)),
     material: Cesium.Color.fromCssColorString(GREEN).withAlpha(.05),
+    /* 贴地矩形（无 height）会被 Cesium 静默禁用 outline，显式 height:0 恢复描边 */
+    height: 0,
     outline: true, outlineColor: Cesium.Color.fromCssColorString(GREEN).withAlpha(.7),
   },
 });
@@ -381,8 +383,11 @@ function buildEntity(id) {
     polyline: {
       positions: new Cesium.CallbackProperty(trailOf, false),
       width: 2,
-      material: new Cesium.CallbackProperty(
-        () => Cesium.Color.fromCssColorString(trackColor(tracks.get(id) || {vx:0,vy:0}, id)).withAlpha(.55), false),
+      /* material 必须是 MaterialProperty（有 getType），直接放 CallbackProperty
+         会让可视化器取材质类型时抛 TypeError 渲染循环崩溃（Cesium 1.148 实测）。
+         动态色 = ColorMaterialProperty 包 CallbackProperty 返回 Color。 */
+      material: new Cesium.ColorMaterialProperty(new Cesium.CallbackProperty(
+        () => Cesium.Color.fromCssColorString(trackColor(tracks.get(id) || {vx:0,vy:0}, id)).withAlpha(.55), false)),
     },
   });
 }
