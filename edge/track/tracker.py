@@ -30,6 +30,7 @@ class TrackedTarget:
     _last_bbox: tuple[float, float, float, float] = field(
         default=(0.0, 0.0, 0.0, 0.0), repr=False)
     _frame_matched: bool = field(default=False, repr=False)
+    _evicted: bool = field(default=False, repr=False)
 
 
 def _iou(a: tuple[float, float, float, float],
@@ -66,7 +67,8 @@ class IoUTracker:
 
     def __init__(self, iou_match: float = 0.3, confirm_frames: int = 3,
                  coast_frames: int = 8,
-                 min_confirm_speed_px: float = 0.0) -> None:
+                 min_confirm_speed_px: float = 0.0,
+                 static_evict_frames: int = 45) -> None:
         self.iou_match = iou_match
         self.confirm_frames = confirm_frames
         self.coast_frames = coast_frames
@@ -76,9 +78,22 @@ class IoUTracker:
         # （px/帧）。0 = 关闭（合成场景口径不变；au410 实测
         # UAV ≈ 1-6 px/帧，静态杂波 < 0.2）。
         self.min_confirm_speed_px = min_confirm_speed_px
+        # 静态驱逐（v1.4）：确认时的一次性速度检查会被抖动串击穿
+        # （热斑质心 2 帧净漂 ≥1.6px 即确认，实测 103046 段静态假轨
+        # 存活 57-91 帧）。确认后持续复核：寿命 ≥ static_evict_frames
+        # 且出生以来平均速度 < min_confirm_speed_px×0.25 → 立即删除
+        # （不走 coasting——那会继续外推发布）。阈值取 0.25×：
+        # au410 实测静态假轨寿命均值 ≤0.15 px/帧，最慢真轨 0.51 px/帧
+        # （悬停相），0.2 居中留双侧余量。0.8 门限下即 0.2。
+        self.static_evict_frames = static_evict_frames
         self._next_id = 1
         self._tracks: list[TrackedTarget] = []
         self._last_dxy: dict[int, tuple[float, float]] = {}
+
+    @property
+    def static_evict_speed_px(self) -> float:
+        """驱逐速度门限 = 确认门限 × 0.25（确认门限 0 → 驱逐关闭）。"""
+        return self.min_confirm_speed_px * 0.25
 
     def update(self, detections: list) -> list[TrackedTarget]:
         """输入一帧检测 → 输出当前航迹态列表（含 status）。
@@ -138,10 +153,7 @@ class IoUTracker:
             if t.status == TrackStatus.TENTATIVE and t.hits >= self.confirm_frames:
                 # 出生以来平均速度（净位移/帧数）：无 EMA 启动滞后，
                 # iid 质心抖动自抵消（σ/√n 衰减）
-                n = t.hits - 1  # 帧对数
-                dx = (t.bbox[0] + t.bbox[2] / 2) - t._birth_cx
-                dy = (t.bbox[1] + t.bbox[3] / 2) - t._birth_cy
-                spd = (dx * dx + dy * dy) ** 0.5 / max(n, 1)
+                spd = self._lifetime_speed(t)
                 if spd >= self.min_confirm_speed_px:
                     t.status = TrackStatus.CONFIRMED
                 # 静态杂波：hits 够但速度不足 → 留在 TENTATIVE（下帧
@@ -149,6 +161,15 @@ class IoUTracker:
             elif t.status == TrackStatus.COASTING:
                 t.status = (TrackStatus.CONFIRMED if t.hits >= self.confirm_frames
                             else TrackStatus.COASTING)
+            # 静态驱逐复核（v1.4）：确认 ≠ 永久放行。热斑可先靠 2 帧
+            # 抖动串击穿确认门（103046 段实测静态假轨存活 57-91 帧），
+            # 随后寿命均值衰减到静态水平 → 逐出（立即删除，不走
+            # coasting——外推发布会让大屏继续显示）。
+            if (t.status == TrackStatus.CONFIRMED
+                    and t.hits >= self.static_evict_frames
+                    and self.static_evict_speed_px > 0.0
+                    and self._lifetime_speed(t) < self.static_evict_speed_px):
+                t._evicted = True
 
         # ---- 3. 未匹配检测开新轨（tentative）----
         for di, d in enumerate(detections):
@@ -164,11 +185,17 @@ class IoUTracker:
         # ---- 4. 未匹配航迹 coast → 删除 ----
         alive: list[TrackedTarget] = []
         for t in predicted:
+            if t._evicted:
+                # 静态驱逐（v1.4）：立即删除，不走 coasting 继续外推
+                self._last_dxy.pop(t.track_id, None)
+                continue
             if not self._is_matched(t):
                 t.coast_lost += 1
                 if t.status == TrackStatus.TENTATIVE:
+                    self._last_dxy.pop(t.track_id, None)
                     continue  # tentative 一帧未匹配即删
                 if t.coast_lost > self.coast_frames:
+                    self._last_dxy.pop(t.track_id, None)
                     continue  # coast 超时删除
                 if t.status == TrackStatus.CONFIRMED:
                     t.status = TrackStatus.COASTING
@@ -179,6 +206,17 @@ class IoUTracker:
                      and t.hits == 1 and t.coast_lost == 0)
         self._tracks = alive
         return list(self._tracks)
+
+    def _lifetime_speed(self, t: TrackedTarget) -> float:
+        """出生以来平均速度（净位移/帧对数）。
+
+        确认门与静态驱逐门共用：匀速目标无启动滞后（第 1 帧起即
+        等于真实速度）；iid 质心抖动自抵消（σ/√n 衰减）。
+        """
+        n = max(t.hits - 1, 1)
+        dx = (t.bbox[0] + t.bbox[2] / 2) - t._birth_cx
+        dy = (t.bbox[1] + t.bbox[3] / 2) - t._birth_cy
+        return (dx * dx + dy * dy) ** 0.5 / n
 
     def _is_matched(self, t: TrackedTarget) -> bool:
         """本帧是否被检测匹配（_frame_matched 由关联分支置 True）。"""
