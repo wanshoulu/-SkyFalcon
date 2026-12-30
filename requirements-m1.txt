@@ -5,6 +5,9 @@
 # fastapi    (MIT)            — 大屏 API（ADR-005）
 # uvicorn    (BSD)            — 大屏 HTTP 服务（ADR-005）
 # numpy      (BSD)            — 帧/检测数值计算（edge BlobDetector、sim 渲染）
+# scipy      (BSD)            — 连通域 ndimage.label：C 实现 0.4ms/帧，
+#                              手写 BFS 26ms/帧（OTA 重放超时风险）；
+#                              模块顶导入，避免首帧热路径冷启动（R11）
 #
 # 注：融合滤波器为显式内联实现（cloud/fusion/engine.py，与 Stone Soup
 # GaussianState+ConstantVelocity 对齐），无 stonesoup 运行时依赖。
@@ -12,3 +15,4 @@ paho-mqtt==2.2.0
 fastapi==0.168.4
 uvicorn==0.58.0
 numpy==2.4.6
+scipy==1.17.1

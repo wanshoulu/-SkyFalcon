@@ -21,7 +21,7 @@ cd deploy && docker compose up -d --build
     MQTT 桥：`SF_BROKER_HOST=emqx`（compose 内网 DNS）。EMQX 控制台：http://localhost:18083（admin/public）。
 - 回放速率：两服务 `SF_REPLAY_SPEED=0.5`（开发机 BlobDetector ~56ms/帧 > 40ms 实时预算，0.5x 稳态；两边必须同值，否则 lag 口径失真）。
 
-依赖锁定见 `requirements-m1.txt`（paho-mqtt/fastapi/uvicorn/numpy，全部 MIT/BSD/EPL 类宽松许可）。
+依赖锁定见 `requirements-m1.txt`（paho-mqtt/fastapi/uvicorn/numpy/scipy，全部 MIT/BSD/EPL 类宽松许可）。
 mosquitto fallback 以 compose profile 隔离（ADR-001 / risk R05），M1 未启用。
 
 ## M3：边云闭环相关

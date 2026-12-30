@@ -23,6 +23,8 @@ from typing import Any
 
 from cloud.bridge.mqtt_sub import CloudBus
 from cloud.fusion.engine import FusedTrack, FusionEngine
+from cloud.fusion.stereo import STEREO_RIG, StereoFusion
+from cloud.fusion.stereo import track_payload as stereo_payload
 from cloud.ota_manager import OtaManager
 from cloud.threat.assess import (
     ADVICE_TEMPLATES,
@@ -85,9 +87,15 @@ def _ts_iso_utc(dt: datetime) -> str:
 
 
 def _track_payload(t: FusedTrack, last_update_iso: str) -> dict[str, Any]:
-    """FusedTrack → 契约 §4 data payload（v1.1 §4a：可选 geo）。"""
+    """FusedTrack → 契约 §4 data payload（v1.1 §4a geo + v1.5 §4b est）。"""
     from cloud.fusion.geo import pixel_to_geo
+    from cloud.fusion.mono import altitude_offset, estimate
 
+    # v1.5 §4b：有 EO bbox 尺寸 → 单目几何估计（契约声明：示意级）
+    est = estimate(t.x, t.y, t.last_h_px) if t.last_h_px > 0 else None
+    geo = pixel_to_geo(t.x, t.y,
+                       alt_m=None if est is None
+                       else pixel_to_geo(t.x, t.y)["alt_m"] + altitude_offset(est))
     return {
         "track_id": t.track_id,
         "state": {"x": round(t.x, 3), "y": round(t.y, 3),
@@ -96,7 +104,8 @@ def _track_payload(t: FusedTrack, last_update_iso: str) -> dict[str, Any]:
         "last_update": last_update_iso,
         "sensor_ids": sorted(t.sensor_ids),
         "quality": round(t.quality, 3),
-        "geo": pixel_to_geo(t.x, t.y),
+        "geo": geo,
+        **({"est": est} if est is not None else {}),
     }
 
 
@@ -141,6 +150,7 @@ async def run(host: str = "127.0.0.1", port: int = 1883,
 
     bus = CloudBus(host=host, port=port, site=site)
     fusion = FusionEngine()
+    stereo = StereoFusion()   # 双站 3D 支路（v1.5 §4c；eo-a/eo-b 消息路由）
     assessor = build_assessor()
     ota = OtaManager(
         data_prefix=os.environ.get("SF_DATA_PREFIX"),
@@ -221,6 +231,7 @@ async def run(host: str = "127.0.0.1", port: int = 1883,
                 replay_epoch_start = msg_epoch
                 wall_epoch_start = wall_now
                 fusion.reset_time()
+                stereo.reset_time()
                 last_publish_epoch = None  # 新会话重新对齐发布节拍
                 await app.state.reset_lag()
             last_msg_epoch = msg_epoch
@@ -238,14 +249,21 @@ async def run(host: str = "127.0.0.1", port: int = 1883,
             # last_update（最后一次量测时刻，多源下逐航迹独立），不再
             # 统一打当前消息的 frame_ts——否则 coasting 航迹的静默期
             # 被发布时刻掩盖，遮挡/丢源语义失真。
-            tracks = fusion.feed_detect(msg)
+            # 双站 EO（eo-a/eo-b，契约 §4c）走 3D 融合支路；其余进 2D 引擎。
+            # 两引擎 active 集并集发布（feed_detect 返回值即 active 集）。
+            if msg.get("source") in STEREO_RIG:
+                stereo.feed_detect(msg)
+            else:
+                fusion.feed_detect(msg)
+            tracks = fusion.active_tracks()
+            stereo_tracks = stereo.active_tracks()
 
             # RF 触发上下文刷新（v1.1 §3a triggers；alert 判据用）
             for trig in msg["data"].get("triggers", []):
                 rf_ctx = {"epoch": msg_epoch, **trig}
 
             # 航迹级威胁评估 → 级别变化发 alert
-            for t in tracks:
+            for t in (*tracks, *stereo_tracks):
                 level = assessor.assess(t)
                 prev = last_levels.get(t.track_id)
                 if prev is not None and level != prev and level.value != "low":
@@ -276,7 +294,8 @@ async def run(host: str = "127.0.0.1", port: int = 1883,
                     _track_payload(
                         t, _ts_iso_utc(t.last_update)
                         if t.last_update is not None else publish_ts)
-                    for t in tracks]
+                    for t in tracks] + [stereo_payload(st)
+                                        for st in stereo_tracks]
                 bus.publish_track(payloads, push_ts)
                 for p in payloads:
                     await ingest({"schema": "sf.v1", "type": "track",

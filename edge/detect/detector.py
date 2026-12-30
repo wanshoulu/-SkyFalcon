@@ -5,6 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
+from scipy import ndimage  # 顶部导入：detect() 内延迟导入让首帧冷启动
+
+# +0.5~1.2s（scipy 装载+分派表），恰落在 cloud 墙钟锚定基线之后，成为
+# 全部后续帧的恒定 lag 偏移（M1.5 实测 P95 646~849ms 的根因，R11）。
 
 
 @dataclass(frozen=True)
@@ -22,8 +26,8 @@ class BlobDetector:
     ADR-002：经典 CV 占位；YOLOv8n/v11n 换装口——同接口替换实现即可。
     miss_rate 随机丢检是评测难度参数注入点（evaluation-baseline §2）。
 
-    实现：运行均值背景模型 + 亮度 z 分数阈值 + 两遍连通域
-    （M1：无 scipy 依赖，四邻域洪泛）。
+    实现：运行均值背景模型 + 亮度 z 分数阈值 + 连通域
+    （scipy.ndimage.label C 实现，依赖理由见 requirements-m1.txt）。
     """
 
     def __init__(self, miss_rate: float = 0.0, detect_sigma: float = 3.0,
@@ -89,8 +93,6 @@ class BlobDetector:
         # 循环,OTA 5 候选重放 1250 帧合计 ~150s,60s 等待窗口必超时);
         # scipy.label 同语义(4-连通),实测 0.4ms/帧。结构上仍先取
         # nonzero 包围盒裁 ROI(直接 label 全帧 0.9ms,ROI 后 0.4ms)。
-        from scipy import ndimage
-
         ys, xs = np.nonzero(hot)
         if len(ys) == 0:
             return []

@@ -10,6 +10,7 @@ import copy
 from tools.check_contracts import (  # noqa: E402
     SAMPLES,
     SAMPLES_V12,
+    SAMPLES_V15,
     ContractError,
     validate,
 )
@@ -38,6 +39,48 @@ def test_samples_v12_validate() -> None:
     for name, sample in SAMPLES_V12.items():
         validate(sample)
         assert sample["type"] == name
+
+
+def test_samples_v15_validate() -> None:
+    """v1.5（M4 三维空间建模）：est/pos_3d 样例全过校验。"""
+    for name, sample in SAMPLES_V15.items():
+        validate(sample)
+        assert sample["type"] == "track"
+        _ = name  # noqa: B007 —— dict 键仅用于失败定位
+
+
+def test_track_d_prefix_accepted() -> None:
+    """v1.5 §4c：双站 3D 航迹 D{int} 编址合法（track + alert）。"""
+    msg = copy.deepcopy(SAMPLES_V15["track_pos3d_stereo"])
+    validate(msg)  # D1 合法
+
+    alert = copy.deepcopy(SAMPLES["alert"])
+    alert["data"]["track_id"] = "D1"
+    validate(alert)
+
+
+def test_track_bad_prefix_rejected() -> None:
+    """非 T/D 前缀（如 X1）仍被拒绝。"""
+    msg = copy.deepcopy(SAMPLES["track"])
+    msg["data"]["track_id"] = "X1"
+    try:
+        validate(msg)
+    except ContractError as e:
+        assert "track_id" in str(e)
+    else:
+        raise AssertionError("should reject track_id prefix X")
+
+
+def test_track_bad_est_range_rejected() -> None:
+    """est.range_m 越界（> 5000m）被拒绝。"""
+    msg = copy.deepcopy(SAMPLES_V15["track_est_mono"])
+    msg["data"]["est"]["range_m"] = 9000.0
+    try:
+        validate(msg)
+    except ContractError as e:
+        assert "range_m" in str(e)
+    else:
+        raise AssertionError("should reject est.range_m out of bounds")
 
 
 def test_detect_bad_ts() -> None:

@@ -39,6 +39,10 @@ class FusedTrack:
     hits: int = 0
     sensor_ids: set[str] = field(default_factory=set)
     last_update: datetime | None = None
+    # v1.5 §4b：最近一次 EO bbox 尺寸（像素）——单目几何测距的输入。
+    # 仅 bbox 类量测记录（point 足迹 2σ 方框不是目标真实尺寸）。
+    last_w_px: float = 0.0
+    last_h_px: float = 0.0
 
     @property
     def quality(self) -> float:
@@ -220,16 +224,18 @@ class FusionEngine:
         # 按距离升序分配；已分配的检测/航迹不再参与后续配对——杂波
         # 检测不再能把目标航迹「偷走」（旧逐检测贪心无 1-1 约束的根因）。
         tids = list(self._tracks.keys())
-        dets_site: list[tuple[float, float, tuple[float, float]]] = []
+        meas_type = data.get("meas_type", "bbox")
+        dets_site: list[tuple[float, float, tuple[float, float], float, float]] = []
         for det in data["detections"]:
             zx = det["bbox"][0] + det["bbox"][2] / 2.0
             zy = det["bbox"][1] + det["bbox"][3] / 2.0
             # local → site（radar/acoustic 点迹；site 帧透传）
             zx, zy = to_site((zx, zy), sensor_id, frame)
             # 逐量测 R（§8.2）：meas_cov 优先；EO bbox 面积驱动
-            dets_site.append((zx, zy, _meas_r(det)))
+            dets_site.append((zx, zy, _meas_r(det),
+                              float(det["bbox"][2]), float(det["bbox"][3])))
         pairs: list[tuple[float, int, int]] = []  # (mah, det_idx, track_idx)
-        for di, (zx, zy, r_diag) in enumerate(dets_site):
+        for di, (zx, zy, r_diag, _w, _h) in enumerate(dets_site):
             for ti, tid in enumerate(tids):
                 d = self._tracks[tid].distance(zx, zy, ts, r_diag)
                 if d < self.assoc_gate:
@@ -243,7 +249,7 @@ class FusionEngine:
             used_d.add(di)
             used_t.add(ti)
             tid = tids[ti]
-            zx, zy, r_diag = dets_site[di]
+            zx, zy, r_diag, w_px, h_px = dets_site[di]
             kf = self._tracks[tid]
             kf.predict(ts)   # dt<0（滞后量测）钳位：predict no-op
             if self._meta[tid].hits == 1:
@@ -253,9 +259,13 @@ class FusionEngine:
             m.hits += 1
             m.sensor_ids.add(sensor_id)
             m.last_update = ts
+            # v1.5 §4b：bbox 类量测记录尺寸（单目几何测距输入）
+            if meas_type != "point":
+                m.last_w_px = w_px
+                m.last_h_px = h_px
             self._coast.pop(tid, None)
         # 未关联检测 → 新生航迹（马氏门限外 → 新目标）
-        for di, (zx, zy, _r_diag) in enumerate(dets_site):
+        for di, (zx, zy, _r_diag, _w, _h) in enumerate(dets_site):
             if di in used_d:
                 continue
             tid = f"T{self._next_id}"

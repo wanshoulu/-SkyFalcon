@@ -317,10 +317,20 @@ function trackColor(t, id) {
   return spd > 300 ? AMBER : GREEN;
 }
 
+/* v1.5：pos_3d（双站 3D，契约 §4c）优先——ENU 直接定位；否则 geo（§4a） */
+function trackPos(t) {
+  if (!t) return null;
+  if (t.p3) return at(t.p3.e, t.p3.n, t.p3.u);
+  if (t.geo && typeof t.geo.lat === "number")
+    return Cesium.Cartesian3.fromDegrees(t.geo.lon, t.geo.lat, t.geo.alt_m);
+  return null;
+}
+
 function upsertTrack(d) {
-  if (!d.geo || typeof d.geo.lat !== "number") return;  // 无 geo 则不出现在 3D
+  if ((!d.geo || typeof d.geo.lat !== "number") && !d.pos_3d) return;  // v1.5：pos_3d 亦可定位
   tracks.set(d.track_id, {
-    geo: d.geo, vx: d.state.vx, vy: d.state.vy, quality: d.quality,
+    geo: d.geo, p3: d.pos_3d || null, est: d.est || null,
+    vx: d.state.vx, vy: d.state.vy, quality: d.quality,
   });
   if (!entityByTrack.has(d.track_id)) entityByTrack.set(d.track_id, buildEntity(d.track_id));
 }
@@ -328,8 +338,7 @@ function upsertTrack(d) {
 function buildEntity(id) {
   const posOf = () => {
     const t = tracks.get(id);
-    if (!t) return at(0, 0, SITE.alt);
-    return Cesium.Cartesian3.fromDegrees(t.geo.lon, t.geo.lat, t.geo.alt_m);
+    return trackPos(t) || at(0, 0, SITE.alt);
   };
   const trailOf = () => {
     const tr = trails.get(id);
@@ -352,7 +361,10 @@ function buildEntity(id) {
         const t = tracks.get(id);
         if (!t) return id;
         const spd = Math.hypot(t.vx, t.vy);
-        return `${id} ${spd.toFixed(0)}px/s q=${(t.quality ?? 0).toFixed(1)}`;
+        let extra = "";
+        if (t.p3 && t.p3.sigma) extra = ` σ${Math.max(...t.p3.sigma).toFixed(1)}m`;
+        else if (t.est) extra = ` R~${t.est.range_m.toFixed(0)}m`;
+        return `${id} ${spd.toFixed(0)}px/s q=${(t.quality ?? 0).toFixed(1)}${extra}`;
       }, false),
       font: "12px Consolas, monospace",
       fillColor: new Cesium.CallbackProperty(
@@ -379,8 +391,9 @@ function upsertDrop(id) {
   const g = () => {
     const t = tracks.get(id);
     if (!t) return { c: null, up: null };
-    const up = Cesium.Cartesian3.fromDegrees(t.geo.lon, t.geo.lat, t.geo.alt_m);
-    const dn = Cesium.Cartesian3.fromDegrees(t.geo.lon, t.geo.lat, 0);
+    const up = trackPos(t);
+    const dn = t.p3 ? at(t.p3.e, t.p3.n, 0)
+                    : Cesium.Cartesian3.fromDegrees(t.geo.lon, t.geo.lat, 0);
     return { up, dn };
   };
   dropByTrack.set(id, [

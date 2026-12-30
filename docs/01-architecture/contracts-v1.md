@@ -3,6 +3,7 @@
 > M1 唯一真理源。变更流程：本文档先行 → 代码跟进 → `tools/check_contracts.py` 契约测试补齐。
 > **v1.1（M2 增补，非破坏）**：detect 新增可选 `meas_type` / `frame` / `meas_cov` / `triggers`；`tracker_status` 枚举扩展 `"raw"`；track 新增可选 `geo`（WGS84）。字段缺省 = M1 语义不变，老消息零改动仍合法。
 > **v1.2（M3 增补，非破坏）**：新增消息类型 `hard`（边→云难例上报）/ `ota`（云→边模型下发）/ `ota_ack`（边→云应用回执）。缺省不发 = M1/M2 语义不变。
+> **v1.5（M4 三维空间建模，非破坏）**：track 增补可选 `est`（单目几何估计，§4b）与 `pos_3d`（双站三角化 3D 航迹，§4c）。缺省不发 = 既有语义不变。依据：docs/00-research/3d-localization-survey.md R1/R2 路线。
 > 所有时间戳一律 **UTC ISO-8601** 字符串（如 `2026-12-26T01:29:41.000Z`）。所有 ID 字符串化。坐标单位：像素（M1，图像坐标系）；M2 引入地理坐标（WGS84）。
 
 ## 1. 主题清单
@@ -130,7 +131,7 @@
 }
 ```
 
-- `track_id`：云端融合航迹 ID，格式 `T{int}`。
+- `track_id`：云端融合航迹 ID，格式 `T{int}`（2D 融合）或 `D{int}`（v1.5 §4c 双站 3D 航迹）。
 - `state`：融合滤波器状态（像素坐标系，M1）。
 - `covariance_diag`：状态协方差对角线，4 元数组。
 - `quality`：航迹质量 0–1（基于更新次数/新息范数启发式）。
@@ -144,6 +145,62 @@
 
 - `geo`：WGS84 经纬度 + 海拔（米），由站点标定（像素→米→ENU→WGS84，fusion.md §10）
   从 site 系换算；标定缺失时可缺省。M2 里程：像素→WGS84 对齐口径落地。
+  v1.5：`alt_m` 升级为「单目几何估计高度」——可用 `est`（§4b）时
+  `alt_m = 站点海拔 + est.range_m·sin(est.el_deg)`，无 `est` 时仍为
+  站点海拔示意值。水平经纬度仍走像素标定（地面平面假设），与高度
+  估计正交。
+
+### 4b. v1.5 增补字段：est（单目几何估计，可选）
+
+```json
+"est": {
+  "method": "mono-geometry",
+  "range_m": 48.2,
+  "range_sigma_m": 9.6,
+  "az_deg": 12.3,
+  "el_deg": -4.5,
+  "size_prior_m": 0.35
+}
+```
+
+- `method`：`"mono-geometry"`（针孔模型 + 尺寸先验）。v1.5 枚举仅此值；
+  `"stereo"` 见 §4c `pos_3d.method`。
+- `range_m`：估计距离（米）。`Z = f_px · size_prior_m / h_px`——焦距、
+  主点取站点标定假设（cloud/fusion/mono.py MONO_CAM；合成场景
+  f_px=960、先验 0.35m），`h_px` 取融合航迹最近一次 EO bbox 高。
+- `range_sigma_m`：1σ 距离不确定度（米）。相对误差传播
+  `σ_Z/Z ≈ σ_h/h_px`，σ_h=1.5px（bbox 边缘噪声），取下限 2m。
+- `az_deg` / `el_deg`：方位/俯仰角（度）。相机系：az 右为正，
+  el 上为正（图像 y 向下 → `el = -atan((v-cy)/f)`）。
+- `size_prior_m`：本条估计使用的目标尺寸先验（典型消费级四轴
+  翼展 0.35m）。
+- **精度声明**：单目尺寸先验测距为**示意级**（survey §2：远小目标
+  单目深度是公开难题；au410 无焦距元数据与 3D GT）。可验证的 3D
+  路线是 §4c（双站三角化，sim 3D 真值口径）。
+
+### 4c. v1.5 增补字段：pos_3d（双站三角化 3D 航迹，可选）
+
+```json
+"pos_3d": {
+  "e": 12.3, "n": -45.6, "u": 58.7,
+  "sigma": [3.1, 2.8, 4.2],
+  "method": "stereo"
+}
+```
+
+- `e/n/u`：ENU 坐标（米，原点=站点标定原点，与 geo.py 同一原点）。
+- `sigma`：各轴 1σ（米，3 元数组）。
+- `method`：`"stereo"`（双站视线三角化 + 3D EKF）。
+- 语义：双 EO 站（eo-a/eo-b）各自像素观测 → 视线最近点三角化 →
+  3D 匀速 EKF 平滑。站际配对窗 ±0.1s；相机外参由云端注册表
+  （cloud/fusion/stereo.py STEREO_RIG，与 sim/stereo.py 同值——
+  契约测试断言投影互逆，同 SENSOR_EXTRINSICS 模式）。
+- `pos_3d` 与 `est` 互斥建议：有双站观测时不发 `est`（几何可解
+  时不用弱先验）。
+- 双站航迹独立编址：`track_id` 用 `D{int}`（与 2D 融合的 `T{int}`
+  隔离，两引擎并跑不冲突）。§4 `state` 对双站航迹 = 3D 位置的水平
+  投影（ENU → site 像素平面，geo.py 标定逆变换），威胁评估与大屏
+  复用像素口径；`covariance_diag` 为投影像素²。
 
 ## 5. alert 消息（云→屏）
 
@@ -170,6 +227,7 @@
 - `level`：威胁四级（low/medium/high/critical），规则 v1 基于运动学+场地（详见 `docs/02-tech-design/threat-assessment.md`）。
 - `advice`：建议文本，**永不包含执行指令**（无干扰频率、无打击坐标下发）；`advice_payload` M1 恒 null，预留给授权机构的结构化建议（合规隔离点）。
 - `reason` v1.1 扩展取值：`"rf-emission"`（频谱事件与航迹时空关联，M2）。仍为自由文本字段，枚举约束不进校验器。
+- `track_id`：引用对应航迹 ID（`T{int}` 2D / `D{int}` 3D，v1.5 §4c）。
 
 ## 6. heartbeat 消息（云→屏）
 
@@ -268,5 +326,8 @@
 - v1.4（正确性修复）：§6b/§6c 域外拒绝的版本语义——边缘版本不前进、
   云端不重试（记异常 + 基线回退）。非破坏（合法下发路径行为不变；
   域外拒绝路径的版本/回执语义修正）。
+- v1.5（M4 三维空间建模）：track 增补可选 `est`（§4b 单目几何估计）/
+  `pos_3d`（§4c 双站三角化 3D 航迹）；`geo.alt_m` 语义升级为
+  单目几何估计高度（无 est 时保持站点海拔示意值）。非破坏。
 - v1.x：字段新增（非破坏）。
 - v2：破坏性变更（坐标系切 WGS84、cls 扩展）。

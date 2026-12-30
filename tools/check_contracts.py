@@ -36,6 +36,15 @@ OTA_SIGMA_RANGE = (1.5, 4.0)
 OTA_MIN_AREA_RANGE = (2, 16)
 OTA_SPEED_GATE_RANGE = (0.0, 2.0)
 
+# v1.5 增补（contracts-v1 §4b/§4c）：M4 三维空间建模（可选，缺省=既有语义）
+EST_METHODS = ("mono-geometry",)
+POS3D_METHODS = ("stereo",)
+RANGE_M_BOUNDS = (0.5, 5000.0)     # 单目尺寸先验测距合理域（米）
+SIGMA_M_BOUNDS = (0.1, 1000.0)     # 1σ 不确定度合理域（米）
+ANGLE_DEG_BOUNDS = (-90.0, 90.0)   # az/el 半球域（度）
+SIZE_PRIOR_BOUNDS = (0.05, 5.0)    # 目标尺寸先验（米）
+ENU_M_BOUNDS = (-10000.0, 10000.0) # ENU 坐标域（米）
+
 TS_PATTERN = re.compile(
     r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$"
 )
@@ -156,8 +165,10 @@ def check_track(msg: dict) -> None:
     _require(data, "last_update", (str,), where)
     _require(data, "sensor_ids", (list,), where)
     _require(data, "quality", (int, float), where)
-    if not re.match(r"^T\d+$", data["track_id"]):
-        raise ContractError(f"{where}: track_id must match 'T{{n}}' got '{data['track_id']}'")
+    if not re.match(r"^[TD]\d+$", data["track_id"]):
+        raise ContractError(
+            f"{where}: track_id must match 'T{{n}}' or 'D{{n}}' (v1.5 3D) "
+            f"got '{data['track_id']}'")
     state = data["state"]
     for k in ("x", "y", "vx", "vy"):
         _require(state, k, (int, float), f"{where}.state")
@@ -180,6 +191,47 @@ def check_track(msg: dict) -> None:
             raise ContractError(f"{where}.geo: lat out of [-90,90]")
         if not -180.0 <= geo["lon"] <= 180.0:
             raise ContractError(f"{where}.geo: lon out of [-180,180]")
+    # v1.5 §4b：est（单目几何估计，可选）
+    if "est" in data:
+        est = data["est"]
+        if not isinstance(est, dict):
+            raise ContractError(f"{where}: est must be an object")
+        _require(est, "method", (str,), f"{where}.est")
+        _check_enum(est["method"], EST_METHODS, f"{where}.est", "method")
+        for k in ("range_m", "range_sigma_m", "az_deg", "el_deg", "size_prior_m"):
+            _require(est, k, (int, float), f"{where}.est")
+        if not RANGE_M_BOUNDS[0] <= est["range_m"] <= RANGE_M_BOUNDS[1]:
+            raise ContractError(
+                f"{where}.est: range_m out of {RANGE_M_BOUNDS}")
+        if not SIGMA_M_BOUNDS[0] <= est["range_sigma_m"] <= SIGMA_M_BOUNDS[1]:
+            raise ContractError(
+                f"{where}.est: range_sigma_m out of {SIGMA_M_BOUNDS}")
+        if not ANGLE_DEG_BOUNDS[0] <= est["az_deg"] <= ANGLE_DEG_BOUNDS[1]:
+            raise ContractError(
+                f"{where}.est: az_deg out of {ANGLE_DEG_BOUNDS}")
+        if not ANGLE_DEG_BOUNDS[0] <= est["el_deg"] <= ANGLE_DEG_BOUNDS[1]:
+            raise ContractError(
+                f"{where}.est: el_deg out of {ANGLE_DEG_BOUNDS}")
+        if not SIZE_PRIOR_BOUNDS[0] <= est["size_prior_m"] <= SIZE_PRIOR_BOUNDS[1]:
+            raise ContractError(
+                f"{where}.est: size_prior_m out of {SIZE_PRIOR_BOUNDS}")
+    # v1.5 §4c：pos_3d（双站三角化 3D 航迹，可选）
+    if "pos_3d" in data:
+        p3 = data["pos_3d"]
+        if not isinstance(p3, dict):
+            raise ContractError(f"{where}: pos_3d must be an object")
+        _require(p3, "method", (str,), f"{where}.pos_3d")
+        _check_enum(p3["method"], POS3D_METHODS, f"{where}.pos_3d", "method")
+        for k in ("e", "n", "u"):
+            _require(p3, k, (int, float), f"{where}.pos_3d")
+            if not ENU_M_BOUNDS[0] <= p3[k] <= ENU_M_BOUNDS[1]:
+                raise ContractError(
+                    f"{where}.pos_3d: {k} out of {ENU_M_BOUNDS}")
+        sig = p3["sigma"]
+        if (not isinstance(sig, list) or len(sig) != 3 or not all(
+                isinstance(v, (int, float)) and v > 0 for v in sig)):
+            raise ContractError(
+                f"{where}.pos_3d: sigma must be 3 positive numbers (m)")
 
 
 def check_alert(msg: dict) -> None:
@@ -196,8 +248,8 @@ def check_alert(msg: dict) -> None:
     if not re.match(r"^A\d{8}-\d{4}$", data["alert_id"]):
         raise ContractError(f"{where}: alert_id must match 'A{{YYYYMMDD}}-{{seq4}}'")
     _check_enum(data["level"], LEVELS, where, "level")
-    if not re.match(r"^T\d+$", data["track_id"]):
-        raise ContractError(f"{where}: track_id must match 'T{{n}}'")
+    if not re.match(r"^[TD]\d+$", data["track_id"]):
+        raise ContractError(f"{where}: track_id must match 'T{{n}}' or 'D{{n}}' (v1.5 3D)")
     # 合规黑名单（risk-register R01）：advice 不得含执行指令关键词
     advice = data["advice"]
     for kw in FORBIDDEN_ADVICE_KEYWORDS:
@@ -385,9 +437,51 @@ SAMPLES_V12: dict[str, dict] = {
 }
 
 
+# v1.5 增补样例（M4 三维空间建模；缺省不发 = 既有语义，兼容回归）
+SAMPLES_V15: dict[str, dict] = {
+    "track_est_mono": {
+        "schema": "sf.v1", "type": "track", "site": "testbed",
+        "source": "fusion-01",
+        "ts": TS, "seq": 7104,
+        "data": {
+            "track_id": "T19",
+            "state": {"x": 1000.5, "y": 520.2, "vx": -15.4, "vy": 35.2},
+            "covariance_diag": [8.1, 8.3, 2.2, 2.5],
+            "last_update": TS,
+            "sensor_ids": ["eo-ir-01"],
+            "quality": 0.84,
+            "geo": {"lat": 39.9031, "lon": 116.4080, "alt_m": 46.2},
+            "est": {
+                "method": "mono-geometry", "range_m": 48.2,
+                "range_sigma_m": 9.6, "az_deg": 12.3, "el_deg": -4.5,
+                "size_prior_m": 0.35,
+            },
+        },
+    },
+    "track_pos3d_stereo": {
+        "schema": "sf.v1", "type": "track", "site": "testbed",
+        "source": "fusion-01",
+        "ts": TS, "seq": 7105,
+        "data": {
+            "track_id": "D1",
+            "state": {"x": 960.0, "y": 540.0, "vx": 12.0, "vy": -6.0},
+            "covariance_diag": [8.0, 8.0, 2.0, 2.0],
+            "last_update": TS,
+            "sensor_ids": ["eo-a", "eo-b"],
+            "quality": 0.9,
+            "pos_3d": {
+                "e": 12.3, "n": -45.6, "u": 58.7,
+                "sigma": [3.1, 2.8, 4.2], "method": "stereo",
+            },
+        },
+    },
+}
+
+
 def _validate_all_builtin() -> int:
     failed = 0
-    for name, sample in {**SAMPLES, **SAMPLES_V11, **SAMPLES_V12}.items():
+    for name, sample in {**SAMPLES, **SAMPLES_V11, **SAMPLES_V12,
+                         **SAMPLES_V15}.items():
         try:
             validate(sample)
             print(f"[ok] {name} sample")
