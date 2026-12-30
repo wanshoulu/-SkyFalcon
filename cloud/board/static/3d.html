@@ -12,8 +12,10 @@
   /* 设计语言对齐 ADR-006（Ontology-plus 白底浅色系，与 index.html 同 token）。
      3D 场景本身是主角：白底、zinc 网格、NVIDIA 绿强调；无天空盒/大气，
      椭球融入页面底色，读作「工程沙盘」而非「地球」。
-     坐标语义诚实性：目标位于站点海拔 50m 等高平面（mono EO/IR 无测高，
-     geo.py 标定 alt0_m=50），垂线=到地面投影，非真实高度。 */
+      坐标语义诚实性：mono EO/IR 无测高 → 目标位于站点海拔 50m 等高平面
+      （geo.py 标定 alt0_m=50）；v1.5 stereo pos_3d 的 u 是相对站点高度，
+      渲染前 +SITE.alt 还原为绝对海拔（同 enu_to_geo 口径）。垂线=到地面
+      投影（椭球 0m），非真实高度。 */
   :root {
     --bg: #ffffff;
     --panel: #f4f4f5;
@@ -317,10 +319,11 @@ function trackColor(t, id) {
   return spd > 300 ? AMBER : GREEN;
 }
 
-/* v1.5：pos_3d（双站 3D，契约 §4c）优先——ENU 直接定位；否则 geo（§4a） */
+/* v1.5：pos_3d（双站 3D，契约 §4c）优先——ENU 定位，u 换算绝对海拔
+   （geo.py enu_to_geo 同口径：alt0_m + u）；否则 geo（§4a） */
 function trackPos(t) {
   if (!t) return null;
-  if (t.p3) return at(t.p3.e, t.p3.n, t.p3.u);
+  if (t.p3) return at(t.p3.e, t.p3.n, SITE.alt + t.p3.u);
   if (t.geo && typeof t.geo.lat === "number")
     return Cesium.Cartesian3.fromDegrees(t.geo.lon, t.geo.lat, t.geo.alt_m);
   return null;
@@ -438,7 +441,7 @@ function ingestTrack(d) {
   const t = tracks.get(d.track_id);
   if (t) {
     const tr = (trails.get(d.track_id) || (trails.set(d.track_id, []), trails.get(d.track_id)));
-    tr.push({ cart: Cesium.Cartesian3.fromDegrees(t.geo.lon, t.geo.lat, t.geo.alt_m),
+    tr.push({ cart: trackPos(t) || at(0, 0, SITE.alt),
               at: performance.now() });
     while (tr.length && performance.now() - tr[0].at > TRAIL_SEC * 1000) tr.shift();
     if (tr.length > 120) tr.splice(0, tr.length - 120);
