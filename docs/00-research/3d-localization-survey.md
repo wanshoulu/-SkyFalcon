@@ -40,8 +40,8 @@
 
 | 路线 | 内容 | 成本 | 可验证性 | 契约影响 |
 |---|---|---|---|---|
-| **R1 单目几何测距（演示级）** | 契约 v1.3 track/alert 增加可选字段：`est_range_m`（尺寸先验针孔测距）、`est_az_deg/est_el_deg`（像素→方位俯仰）、`range_sigma_m`（不确定度传播）、`size_prior_m`（机型先验，默认值需声明）。edge 复用 KF 平滑；3D 大屏用真实估计值替换示意高度 | 1–2 天 | ❌ au410 无 3D GT、无焦距元数据（meta 实测只有 width/height/fps，2026-12-30 查证）→ 必须标「示意级」 | v1.3 新增可选字段（先改契约文档再改代码） |
-| **R2 sim 多站三角化 + 3D 融合（M4 候选主体）** | sim 场景生成器扩展双站点（EO-01/EO-02，站址+内参已知）→ 各出像素观测；cloud 融合层 2×bearing 三角化 → 3D EKF（CV 模型）；sim 3D 真值算 P95 3D 误差；与 R12 融合向量化同批重构 | 3–5 天 | ✅ sim GT 全链可证 | v1.3 track 增 `pos_3d`（ENU/LLH）；传感器级消息已按 sensor_id 分主题，天然支持多站 |
+| **R1 单目几何测距（演示级）** ✅ 已实施（2026-12-30，契约 v1.5 §4b/§4a：`est`/`pos_3d`/`geo.alt_m`，示意级声明入契约） | 契约 v1.3 track/alert 增加可选字段：`est_range_m`（尺寸先验针孔测距）、`est_az_deg/est_el_deg`（像素→方位俯仰）、`range_sigma_m`（不确定度传播）、`size_prior_m`（机型先验，默认值需声明）。edge 复用 KF 平滑；3D 大屏用真实估计值替换示意高度 | 1–2 天 | ❌ au410 无 3D GT、无焦距元数据（meta 实测只有 width/height/fps，2026-12-30 查证）→ 必须标「示意级」 | v1.3 新增可选字段（先改契约文档再改代码） |
+| **R2 sim 多站三角化 + 3D 融合（M4 候选主体）** ✅ 已实施（2026-12-30，链路级 P95=2.299m / lag 15ms，验收表见 [../03-roadmap/milestones.md](../03-roadmap/milestones.md) R1/R2 小节） | sim 场景生成器扩展双站点（EO-01/EO-02，站址+内参已知）→ 各出像素观测；cloud 融合层 2×bearing 三角化 → 3D EKF（CV 模型）；sim 3D 真值算 P95 3D 误差；与 R12 融合向量化同批重构 | 3–5 天 | ✅ sim GT 全链可证 | v1.3 track 增 `pos_3d`（ENU/LLH）；传感器级消息已按 sensor_id 分主题，天然支持多站 |
 | **R3 公开数据集复现（研究向）** | 下载 MMAUD/AntiUAV3D/LRDDv3，复现 YOLOv8+geometry+Kalman / MonoUAV3D / DroneDAR，登记 datasets.md；衔接 M3 难例闭环（深度误差大帧=难例） | 1–2 周 | ✅ 数据集自带 GT | 无（离线研究，不进主管线） |
 | **R4 低成本声学节点（长线可选）** | [DronRadar](https://github.com/ipsec84/DronRadar) 同类 ESP32-S3+4×MEMS 节点：MQTT 上报 az/el+置信度，直接接入现有 broker 作为第三传感源（探测距离 104.2m 实测） | 硬件+数天 | ✅ 节点自带算法 | v1.4 声学传感消息（新 topic） |
 

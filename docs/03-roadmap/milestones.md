@@ -106,6 +106,40 @@ Anti-UAV410/Visible-Track 数据集下载 → `tools/dataset_convert.py` 转标�
   track.last_update 统一打当前帧时间戳（多源逐航迹语义错误）、track 发布墙钟门控改为
   数据集时间轴门控（4x 回放下输出分辨率退化）。
 
+### R1/R2 三维定位扩展（2026-12-30，验收通过）
+
+立项依据：[../00-research/3d-localization-survey.md](../00-research/3d-localization-survey.md)
+§4 路线决策表（R1 单目几何 + R2 双站三角化，契约 v1.5）。
+
+**R1 单目几何（示意级声明）**：track/alert 增可选 `est`（range/az/el/σ）、
+`pos_3d`（method=mono）、`geo.alt_m`（平面+仰角修正）——au410 无焦距/3D GT
+元数据，契约 §4b 显式标注「示意级，仅结构演示」。3D 大屏高度从硬编码示意值
+升级为几何估计值（带 σ 后缀）。`cloud/fusion/mono.py` + 9 项单测。
+
+**R2 双站三角化（sim 全链可证）**：
+
+| 验收项 | 口径 | 实测 | 判定 |
+|---|---|---|---|
+| 回放级 3D 精度 | 合并时间轴喂 StereoFusion，对 truth3d | P50=0.61m / P95=2.125m（seed 77，299 样本）；种子鲁棒（seed 1/202 <3m） | ✅ |
+| 链路级 3D 精度 | e2e 真实 MQTT 栈（edge.stereo_node → broker → cloud 双引擎 → track 发布） | P50=0.533m / P95=2.299m / max=4.68m（59 样本，`tests/test_e2e_stereo.py`） | ✅ <5m |
+| 航迹唯一性 | 单目标场景确认航迹数 | 链路级恰 1 条 D1（59 点 span 29.0s=96.7% 覆盖），无杂波假轨 | ✅ |
+| E2E 延迟 | board lag 口径（4x 回放） | P95=15ms | ✅ <500ms |
+| 契约 | v1.5 §4c（pos_3d/est/geo.alt + D 前缀 + ENU 界） | 全部 track 消息过 validate；坏值注入被拒（u 越界） | ✅ |
+
+实现：视线三角化（SVD + FD 数值雅可比协方差）→ 3D Kalman（Joseph 形式）→
+GATE_M=15 马氏门限关联；`sim/stereo.py`（eo-a/eo-b ±150m 基线 + 像素噪声）、
+`edge/stereo_node.py`（双流合并时间轴回放）、`cloud/fusion/stereo.py`（引擎 +
+`cloud/main.py` source 分流）+ 9+9 项单测。track_id 契约放宽 `T{int}|D{int}`
+（双站 3D 航迹独立编址）。
+
+**R11 顺带修复（m1.5 e2e P95 646–849ms → 161ms）**：scipy 延迟导入
+（`detect()` 函数体内）冷启动 0.5–1.2s 落在 cloud 墙钟锚定后成为恒定 lag
+偏移——3 次复现 + stash 基线证伪改动引入；修复 = 顶部导入 +
+requirements-m1.txt 补登记（闭合新环境 ImportError 隐患）。见
+[../05-governance/risk-register.md](../05-governance/risk-register.md) R11。
+
+不做（红线复核）：R1/R2 均为感知/估计，无反制执行语义，761 号令不受影响。
+
 ## M3 · 边云闭环
 
 - 联合推理：边缘快筛（低阈值）+ 云端复核（高精度模型）；
