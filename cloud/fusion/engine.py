@@ -13,6 +13,10 @@ M2（v0.3，fusion.md §11 碎轨修复）：
   匀速模型从第 2 帧起就贴住机动（消除 v=0 起步的系统性滞后）；
 - EO σ 校准：σ = 3 + 60/√area（真实 au410 blob 中心噪声 7-9px，
   旧 σ≈3 低估 → P 塌缩 → 检测中心抖动尾巴顶穿门限 → 碎轨）。
+R12（关联向量化）：全量马氏矩阵批量化（预测 + 2×2 新息协方差一次
+算完），逐对标量 distance()（copy+predict+update+inv）在 au410 负载
+（11 dets × 25 tracks）实测 51.6ms/帧 → 向量化 <1ms。等价性与性能
+基准：tests/test_fusion_perf.py；口径记录 fusion.md §12。
 stonesoup 组件在本文件内组装（GaussianState + ConstantVelocity 转移模型）。
 """
 
@@ -20,6 +24,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
+
+import numpy as np
 
 from cloud.fusion.extrinsics import to_site
 
@@ -234,13 +240,11 @@ class FusionEngine:
             # 逐量测 R（§8.2）：meas_cov 优先；EO bbox 面积驱动
             dets_site.append((zx, zy, _meas_r(det),
                               float(det["bbox"][2]), float(det["bbox"][3])))
-        pairs: list[tuple[float, int, int]] = []  # (mah, det_idx, track_idx)
-        for di, (zx, zy, r_diag, _w, _h) in enumerate(dets_site):
-            for ti, tid in enumerate(tids):
-                d = self._tracks[tid].distance(zx, zy, ts, r_diag)
-                if d < self.assoc_gate:
-                    pairs.append((d, di, ti))
-        pairs.sort(key=lambda p: p[0])
+        # R12：马氏矩阵批量化（_assoc_pairs），取代逐对标量循环——
+        # 行为等价（含 dt≤0 不预测口径）；标量路径保留在 _Kalman.distance
+        # 作等价性对照基准（tests/test_fusion_perf.py）。
+        pairs = self._assoc_pairs(tids, dets_site, ts)  # (d², det_idx, track_idx)
+        pairs.sort(key=lambda p: (p[0], p[1], p[2]))
         used_d: set[int] = set()
         used_t: set[int] = set()
         for _d, di, ti in pairs:
@@ -300,3 +304,70 @@ class FusionEngine:
             m.vy = float(kf.state[3, 0])
             out.append(m)
         return out
+
+    # ---- R12 关联向量化（fusion.md §12） -------------------------------
+
+    def _assoc_matrix(
+        self, tids: list[str],
+        dets_site: list[tuple[float, float, tuple[float, float], float, float]],
+        ts: datetime,
+    ) -> np.ndarray:
+        """全量 (航迹, 检测) 马氏距离矩阵 d²（n_track × n_det）。
+
+        与逐对标量 _Kalman.distance 等价：d² = νᵀS⁻¹ν，S = H·P'·Hᵀ + R，
+        P' 为预测到 ts 的协方差；dt ≤ 0 的航迹不预测不加 Q（同
+        ghost.predict 早退口径）。差异仅数值级（解析 2×2 逆 vs
+        np.linalg.inv，~1e-12）。
+        """
+        n, m = len(tids), len(dets_site)
+        if n == 0 or m == 0:
+            return np.zeros((n, m))
+        dts = np.array([(ts - self._tracks[tid].ts).total_seconds()
+                        for tid in tids])
+        states = np.array([self._tracks[tid].state.reshape(4)
+                           for tid in tids])                # (n,4)
+        covs = np.array([self._tracks[tid].cov for tid in tids])  # (n,4,4)
+        # 预测（F = I + dt·A；P' = F P Fᵀ + Q(dt)，Q 为 CV 白噪声离散化）
+        pred = states.copy()
+        pred[:, 0] += dts * states[:, 1]
+        pred[:, 2] += dts * states[:, 3]
+        trans = np.broadcast_to(np.eye(4), (n, 4, 4)).copy()
+        trans[:, 0, 1] = dts
+        trans[:, 2, 3] = dts
+        fp = np.einsum("nij,njk->nik", trans, covs)
+        p_pred = np.einsum("nij,nkj->nik", fp, trans)
+        q = _Kalman.Q_PER_S
+        dt2, dt3, dt4 = dts ** 2, dts ** 3, dts ** 4
+        p_pred[:, 0, 0] += q * dt4 / 4.0
+        p_pred[:, 0, 1] += q * dt3 / 2.0
+        p_pred[:, 1, 0] += q * dt3 / 2.0
+        p_pred[:, 1, 1] += q * dt2
+        p_pred[:, 2, 2] += q * dt4 / 4.0
+        p_pred[:, 2, 3] += q * dt3 / 2.0
+        p_pred[:, 3, 2] += q * dt3 / 2.0
+        p_pred[:, 3, 3] += q * dt2
+        stale = dts <= 0.0
+        if stale.any():
+            pred[stale] = states[stale]
+            p_pred[stale] = covs[stale]
+        # 位置块（H 取 [x,y] 分量）+ 逐量测 R → 新息协方差 → d²（行=航迹，列=检测）
+        p_pos = p_pred[:, [0, 2], :][..., [0, 2]]           # (n,2,2)
+        zs = np.array([[d[0], d[1]] for d in dets_site])    # (m,2)
+        rs = np.array([[d[2][0], d[2][1]] for d in dets_site])  # (m,2)
+        dx = zs[None, :, 0] - pred[:, 0:1]                  # (n,m)
+        dy = zs[None, :, 1] - pred[:, 2:3]                  # (n,m)
+        sxx = p_pos[:, 0, 0, None] + rs[None, :, 0]         # (n,m)
+        syy = p_pos[:, 1, 1, None] + rs[None, :, 1]
+        sxy = p_pos[:, 0, 1, None]                          # (n,1) 广播
+        det = sxx * syy - sxy * sxy
+        return (dx * dx * syy - 2.0 * dx * dy * sxy + dy * dy * sxx) / det
+
+    def _assoc_pairs(
+        self, tids: list[str],
+        dets_site: list[tuple[float, float, tuple[float, float], float, float]],
+        ts: datetime,
+    ) -> list[tuple[float, int, int]]:
+        """门限内配对列表 (d², det_idx, track_idx)；排序由调用方做。"""
+        d2 = self._assoc_matrix(tids, dets_site, ts)
+        rows, cols = np.nonzero(d2 < self.assoc_gate)
+        return [(float(d2[r, c]), int(c), int(r)) for r, c in zip(rows, cols, strict=False)]
