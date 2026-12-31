@@ -131,6 +131,16 @@ def test_static_3d_page_fov_volume_guard(client: TestClient) -> None:
     assert "new Cesium.PolygonHierarchy([FOV_APEX, cs[i], cs[(i + 1) % 4]])" in flat
 
 
+def test_static_3d_page_smooth_motion_guard(client: TestClient) -> None:
+    """帧间插值动效（D-dyn）：1Hz 快照按「上帧→本帧」两帧 lerp 到位，
+    无人机连续滑翔而非秒跳一格（断流钉在本帧不漂飞）。"""
+    r = client.get("/3d.html")
+    flat = r.text.replace("\r\n", "\n")
+    assert "const mix = (a, b) => a + (b - a) * k;" in flat
+    assert "recv: performance.now()" in flat      # 插值时间基准
+    assert "(now - t.recv) / (t.recv - t.prev.recv)" in flat
+
+
 def test_static_3d_page_real_terrain_guard(client: TestClient) -> None:
     """真实地形（D2-a，2026-12-31 业界对标）：Esri WorldElevation3D 免 token
     地形 + 站点/四角高程采样，地面元素按采样值摆放，断网回退椭球。"""

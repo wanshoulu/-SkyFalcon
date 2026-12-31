@@ -373,20 +373,42 @@ function trackColor(t, id) {
 }
 
 /* v1.5：pos_3d（双站 3D，契约 §4c）优先——ENU 定位，u 换算绝对海拔
-   （geo.py enu_to_geo 同口径：alt0_m + u）；否则 geo（§4a） */
+   （geo.py enu_to_geo 同口径：alt0_m + u）；否则 geo（§4a）。
+   帧间插值（D-dyn）：1Hz 快照太跳，按「上帧→本帧」两帧 lerp 到位，
+   纯显示层 dead-reckoning，无人机 60fps 连续滑翔而非秒跳一格。 */
 function trackPos(t) {
   if (!t) return null;
-  if (t.p3) return at(t.p3.e, t.p3.n, SITE.alt + t.p3.u);
-  if (t.geo && typeof t.geo.lat === "number")
-    return Cesium.Cartesian3.fromDegrees(t.geo.lon, t.geo.lat, t.geo.alt_m);
+  const now = performance.now();
+  let k = 1;   // 插值因子：0(上帧) → 1(本帧到位)；数据断流时钉在本帧
+  if (t.prev && t.prev.recv && t.recv && t.recv > t.prev.recv)
+    k = Math.min(Math.max((now - t.recv) / (t.recv - t.prev.recv), 0), 1);
+  const mix = (a, b) => a + (b - a) * k;
+  if (t.p3) {
+    const p = t.prev || {};
+    return at(mix(p.e != null ? p.e : t.p3.e, t.p3.e),
+              mix(p.n != null ? p.n : t.p3.n, t.p3.n),
+              SITE.alt + mix(p.u != null ? p.u : t.p3.u, t.p3.u));
+  }
+  if (t.geo && typeof t.geo.lat === "number") {
+    const p = t.prev || {};
+    return Cesium.Cartesian3.fromDegrees(
+      mix(p.lon != null ? p.lon : t.geo.lon, t.geo.lon),
+      mix(p.lat != null ? p.lat : t.geo.lat, t.geo.lat),
+      mix(p.alt != null ? p.alt : t.geo.alt_m, t.geo.alt_m));
+  }
   return null;
 }
 
 function upsertTrack(d) {
   if ((!d.geo || typeof d.geo.lat !== "number") && !d.pos_3d) return;  // v1.5：pos_3d 亦可定位
+  const old = tracks.get(d.track_id);
   tracks.set(d.track_id, {
     geo: d.geo, p3: d.pos_3d || null, est: d.est || null,
     vx: d.state.vx, vy: d.state.vy, quality: d.quality,
+    recv: performance.now(),          // 本帧到达时刻（插值基准）
+    prev: old ? { recv: old.recv, e: old.p3 && old.p3.e, n: old.p3 && old.p3.n, u: old.p3 && old.p3.u,
+                  lon: old.geo && old.geo.lon, lat: old.geo && old.geo.lat, alt: old.geo && old.geo.alt_m }
+              : null,                  // 上帧快照（lerp 起点）
   });
   if (!entityByTrack.has(d.track_id)) entityByTrack.set(d.track_id, buildEntity(d.track_id));
 }
