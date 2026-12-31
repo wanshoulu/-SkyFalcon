@@ -287,6 +287,22 @@ const gridLayer = viewer.imageryLayers.addImageryProvider(new Cesium.SingleTileI
 }));
 gridLayer.alpha = 0.5;
 
+/* D2-a：真实地形——Esri WorldElevation3D（免 token 公共服务，与底图影像同族）。
+   采样站点+视场四角的真实高程，地面元素（贴地矩形/金字塔锥底/航迹垂线）
+   按采样高程摆放；断网瓦片静默缺失时回退椭球沙盘（GROUND 全 0）。 */
+const GROUND = { site: 0, cs: [0, 0, 0, 0] };   // 采样前回退椭球面
+Cesium.ArcGISTiledElevationTerrainProvider.fromUrl(
+  "https://elevation3d.arcgis.com/arcgis/rest/services/WorldElevation3D/Terrain3D/ImageServer")
+  .then(tp => {
+    viewer.terrainProvider = tp;
+    const probes = [[0, 0], [-FOV_HALF_E, -FOV_HALF_N], [FOV_HALF_E, -FOV_HALF_N],
+                    [FOV_HALF_E, FOV_HALF_N], [-FOV_HALF_E, FOV_HALF_N]];
+    return Cesium.sampleTerrainMostDetailed(tp, probes.map(([e, n]) =>
+      Cesium.Cartographic.fromDegrees(SITE.lon + dLon(e), SITE.lat + dLat(n))));
+  })
+  .then(hts => { GROUND.site = hts[0].height; GROUND.cs = hts.slice(1).map(h => h.height); })
+  .catch(() => {});   // 离线：保持椭球回退，不崩
+
 /* ── 站点与 EO/IR 视场投影（geo.py 标定假设的忠实呈现）───── */
 viewer.entities.add({
   position: new Cesium.CallbackProperty(() => at(0, 0, SITE.alt), false),
@@ -309,8 +325,8 @@ viewer.entities.add({
       SITE.lon - dLon(FOV_HALF_E), SITE.lat - dLat(FOV_HALF_N),
       SITE.lon + dLon(FOV_HALF_E), SITE.lat + dLat(FOV_HALF_N)),
     material: Cesium.Color.fromCssColorString(GREEN).withAlpha(.05),
-    /* 贴地矩形（无 height）会被 Cesium 静默禁用 outline，显式 height:0 恢复描边 */
-    height: 0,
+    /* 高程用采样值（D2-a）：随地形就绪贴真实地面；无 height 会被静默禁用 outline */
+    height: new Cesium.CallbackProperty(() => GROUND.site, false),
     outline: true, outlineColor: Cesium.Color.fromCssColorString(GREEN).withAlpha(.7),
   },
 });
@@ -318,13 +334,17 @@ viewer.entities.add({
    锥点 = 相机位，锥底 = 地面投影矩形（geo.py 标定假设的忠实呈现）。
    4 个三角侧面撑起体积（每面三点共面，perPositionHeight 允许逐点高度）。 */
 const FOV_APEX = at(0, 0, SITE.alt);
-const FOV_CS = [at(-FOV_HALF_E, -FOV_HALF_N, 0), at(FOV_HALF_E, -FOV_HALF_N, 0),
-                at(FOV_HALF_E, FOV_HALF_N, 0), at(-FOV_HALF_E, FOV_HALF_N, 0)];
+const FOV_CS_EN = [[-FOV_HALF_E, -FOV_HALF_N], [FOV_HALF_E, -FOV_HALF_N],
+                   [FOV_HALF_E, FOV_HALF_N], [-FOV_HALF_E, FOV_HALF_N]];
+const fovCs = () => FOV_CS_EN.map(([e, n], k) => at(e, n, GROUND.cs[k]));  // 锥底随地形采样更新
 const FOV_FACE = Cesium.Color.fromCssColorString(GREEN).withAlpha(.05);
 for (let i = 0; i < 4; i++)
   viewer.entities.add({
     polygon: {
-      hierarchy: new Cesium.PolygonHierarchy([FOV_APEX, FOV_CS[i], FOV_CS[(i + 1) % 4]]),
+      hierarchy: new Cesium.CallbackProperty(() => {
+        const cs = fovCs();
+        return new Cesium.PolygonHierarchy([FOV_APEX, cs[i], cs[(i + 1) % 4]]);
+      }, false),
       perPositionHeight: true,
       material: FOV_FACE,
     },
@@ -332,8 +352,10 @@ for (let i = 0; i < 4; i++)
 /* 相机位到视场四角的辐条虚线：读作「这片地面+空中锥体是相机看到的」 */
 viewer.entities.add({
   polyline: {
-    positions: [FOV_APEX, FOV_CS[0], FOV_APEX, FOV_CS[1],
-                FOV_APEX, FOV_CS[2], FOV_APEX, FOV_CS[3]],
+    positions: new Cesium.CallbackProperty(() => {
+      const cs = fovCs();
+      return [FOV_APEX, cs[0], FOV_APEX, cs[1], FOV_APEX, cs[2], FOV_APEX, cs[3]];
+    }, false),
     width: 1,
     material: new Cesium.PolylineDashMaterialProperty(
       { color: Cesium.Color.fromCssColorString(GREEN).withAlpha(.5) }),
@@ -463,8 +485,8 @@ function upsertDrop(id) {
     const t = tracks.get(id);
     if (!t) return { c: null, up: null };
     const up = trackPos(t);
-    const dn = t.p3 ? at(t.p3.e, t.p3.n, 0)
-                    : Cesium.Cartesian3.fromDegrees(t.geo.lon, t.geo.lat, 0);
+    const dn = t.p3 ? at(t.p3.e, t.p3.n, GROUND.site)
+                    : Cesium.Cartesian3.fromDegrees(t.geo.lon, t.geo.lat, GROUND.site);
     return { up, dn };
   };
   dropByTrack.set(id, [
@@ -480,7 +502,7 @@ function upsertDrop(id) {
     }),
     viewer.entities.add({
       position: new Cesium.CallbackProperty(() => {
-        const { dn } = g(); return dn || at(0, 0, 0);
+        const { dn } = g(); return dn || at(0, 0, GROUND.site);
       }, false),
       point: {
         pixelSize: 4,

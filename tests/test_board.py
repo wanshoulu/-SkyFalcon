@@ -78,11 +78,13 @@ def test_static_3d_page_material_guard(client: TestClient) -> None:
 
 
 def test_static_3d_page_fov_outline_guard(client: TestClient) -> None:
-    """FOV 视场矩形的 outline 需要显式 height:0（贴地矩形 outline 会被
-    Cesium 静默禁用，图例承诺的视场描边实际不渲染）。"""
+    """FOV 视场矩形的 outline 需要显式 height（贴地矩形 outline 会被
+    Cesium 静默禁用，图例承诺的视场描边实际不渲染）；D2-a 起高程取
+    地形采样值（GROUND.site），随 Esri 地形就绪贴真实地面。"""
     r = client.get("/3d.html")
     flat = r.text.replace("\r\n", "\n")  # 行尾无关（仓库文件为 CRLF）
-    assert "height: 0,\n    outline: true" in flat
+    hgt = "height: new Cesium.CallbackProperty(() => GROUND.site, false),"
+    assert f"{hgt}\n    outline: true" in flat
 
 
 def test_html_pages_no_heuristic_cache(client: TestClient) -> None:
@@ -126,7 +128,19 @@ def test_static_3d_page_fov_volume_guard(client: TestClient) -> None:
     flat = r.text.replace("\r\n", "\n")
     assert "perPositionHeight: true" in flat
     assert "FOV_APEX" in flat
-    assert "new Cesium.PolygonHierarchy([FOV_APEX, FOV_CS[i], FOV_CS[(i + 1) % 4]])" in flat
+    assert "new Cesium.PolygonHierarchy([FOV_APEX, cs[i], cs[(i + 1) % 4]])" in flat
+
+
+def test_static_3d_page_real_terrain_guard(client: TestClient) -> None:
+    """真实地形（D2-a，2026-12-31 业界对标）：Esri WorldElevation3D 免 token
+    地形 + 站点/四角高程采样，地面元素按采样值摆放，断网回退椭球。"""
+    r = client.get("/3d.html")
+    flat = r.text.replace("\r\n", "\n")
+    assert "ArcGISTiledElevationTerrainProvider" in flat
+    assert "WorldElevation3D" in flat            # 与底图影像同族的公开地形服务
+    assert "sampleTerrainMostDetailed" in flat   # 采样真实高程摆地面元素
+    assert "GROUND.cs" in flat and "GROUND.site" in flat
+    assert "at(t.p3.e, t.p3.n, GROUND.site)" in flat   # 航迹垂线落真实地面
 
 
 def test_static_3d_page_metric_units_guard(client: TestClient) -> None:
