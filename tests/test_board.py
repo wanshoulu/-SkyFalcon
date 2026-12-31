@@ -154,6 +154,19 @@ def test_static_3d_page_real_terrain_guard(client: TestClient) -> None:
     assert "Terrain © Esri WorldElevation3D" in flat   # 地形归因并入图例直显（许可合规）
 
 
+def test_static_3d_page_los_guard(client: TestClient) -> None:
+    """D2-b 通视（terrain line-of-sight）：站点相机位→目标射线与已渲染地形
+    网格求交（globe.pick，断网/未就绪 undefined→通视回退），交点比目标近=遮挡；
+    通视线虚线绿/红动态色 + 详情卡通视行 + 图例说明 + 实体随回收清理。"""
+    r = client.get("/3d.html")
+    flat = r.text.replace("\r\n", "\n")
+    assert "globe.pick" in flat and "new Cesium.Ray(" in flat
+    assert "computeLos" in flat and "losByTrack" in flat
+    assert "hitDist < dist - 0.5" in flat      # 交点近于目标 → 遮挡判定
+    assert "地形遮挡" in flat                  # 详情卡/图例遮挡文案
+    assert "losEntByTrack.delete(id)" in flat  # 通视线随实体回收防泄漏
+
+
 def test_static_3d_page_metric_units_guard(client: TestClient) -> None:
     """3D 米制场景速度统一 m/s（B）：像素速度仅保留在相机平面语义的
     2D 视图；换算口径 SITE.mPerPx（0.05 m/px），阈值 15m/s。"""

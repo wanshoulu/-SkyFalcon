@@ -208,7 +208,8 @@
     <span class="k" style="background:#84b745"></span>巡航
     <span class="k" style="background:#e0a800;margin-left:.5rem"></span>高速(&gt;15m/s)
     <span class="k" style="background:#d93a3a;margin-left:.5rem"></span>告警<br>
-    虚垂线 = 50m 等高平面投影（mono EO/IR 无测高）· 金字塔体 = EO/IR 视场（直下视）
+    虚垂线 = 50m 等高平面投影（mono EO/IR 无测高）· 金字塔体 = EO/IR 视场（直下视）<br>
+    站点→目标虚线 = 通视线（绿=通视 · 红=地形遮挡）
     <!-- 地形归因直显：ArcGISTiledElevationTerrainProvider 的 credit 传参在
          Cesium 1.148 不上屏（折叠进 Data attribution 链接），并入图例静态直显 -->
     <span class="credit">Terrain © Esri WorldElevation3D</span>
@@ -261,6 +262,9 @@ const trails = new Map();
 /* trackId → 告警消退时刻（ms） */
 const alertUntil = new Map();
 let alertCount = 0;
+/* D2-b：trackId → {clear, dist} 通视判定缓存（1-2Hz 数据刷新时重算） */
+const losByTrack = new Map();
+const losEntByTrack = new Map();
 
 /* ── 场景几何换算 ───────────────────────────────────────────── */
 const dLat = m => m / M_PER_DEG;
@@ -502,13 +506,16 @@ function renderDetail() {
   const pos = t.p3
     ? `E ${t.p3.e.toFixed(1)} · N ${t.p3.n.toFixed(1)} · U+${t.p3.u.toFixed(1)} m`
     : (t.geo ? `${t.geo.lat.toFixed(5)}, ${t.geo.lon.toFixed(5)}, ${t.geo.alt_m} m` : "—");
+  const los = losByTrack.get(selectedId);
+  const losTxt = los ? (los.clear ? "通视" : `地形遮挡 @${los.dist.toFixed(0)}m`) : "—";
   box.innerHTML =
     `<div class="row"><b>${esc(selectedId)}</b>` +
     `<span class="${alerted ? "tag tag-red" : "tag"}">${alerted ? "告警" : spd > 15 ? "高速" : "巡航"}</span></div>` +
     `<div class="row"><span class="lab">速度</span><b>${spd.toFixed(1)} m/s</b></div>` +
     `<div class="row"><span class="lab">定位质量</span><b>q=${(t.quality ?? 0).toFixed(2)}</b></div>` +
     `<div class="row"><span class="lab">不确定度</span><b>${sig}</b></div>` +
-    `<div class="row"><span class="lab">位置</span><b>${pos}</b></div>`;
+    `<div class="row"><span class="lab">位置</span><b>${pos}</b></div>` +
+    `<div class="row"><span class="lab">通视（站点→目标）</span><b>${losTxt}</b></div>`;
 }
 viewer.selectedEntityChanged.addEventListener(ent => {
   selectedId = ent && ent.sfTrackId ? ent.sfTrackId : null;
@@ -553,6 +560,46 @@ function upsertDrop(id) {
   ]);
 }
 
+/* ── D2-b：站点→目标通视线（terrain line-of-sight）──────────────
+   方案比较（2026-12-31）：globe.pick 射线×已渲染地形网格（渲染级真实、
+   每对一次同步调用、断网/地形未就绪 undefined→通视回退，与沙盘语义一致）
+   胜出；sampleTerrainMostDetailed 逐帧打网络太贵（仅 GROUND 初始化用）；
+   getHeight 逐点采样代码多精度同级；cesiumjs-open-sensor（npm）破坏零构建
+   vendor 栈，取思路不引包；viewshed 预计算栅格过度设计。 */
+function computeLos(id) {
+  const target = trackPos(tracks.get(id));
+  if (!target) { losByTrack.delete(id); return; }
+  const eye = FOV_APEX;                                   // 相机位（50m 海拔）
+  const dir = new Cesium.Cartesian3();
+  Cesium.Cartesian3.subtract(target, eye, dir);
+  const dist = Cesium.Cartesian3.magnitude(dir);
+  if (dist < 1) { losByTrack.set(id, { clear: true, dist: 0 }); return; }
+  Cesium.Cartesian3.divideByScalar(dir, dist, dir);
+  const hit = viewer.scene.globe.pick(new Cesium.Ray(eye, dir), viewer.scene);
+  const hitDist = hit ? Cesium.Cartesian3.distance(eye, hit) : Infinity;
+  losByTrack.set(id, hitDist < dist - 0.5
+    ? { clear: false, dist: hitDist }   // 交点比目标近 → 地形遮挡（遮挡点距离）
+    : { clear: true, dist });           // 未命中/断网 → 通视
+}
+/* 通视线实体：站点相机位 → 目标当前位置虚线（位置逐帧随插值走，
+   颜色读 1-2Hz 判定缓存）；material 色值走 CallbackProperty 动态更新 */
+function upsertLos(id) {
+  if (losEntByTrack.has(id)) return;
+  losEntByTrack.set(id, viewer.entities.add({
+    polyline: {
+      positions: new Cesium.CallbackProperty(() => {
+        const p = trackPos(tracks.get(id));
+        return p ? [FOV_APEX, p] : [];
+      }, false),
+      width: 1.5,
+      material: new Cesium.PolylineDashMaterialProperty({
+        color: new Cesium.CallbackProperty(() => Cesium.Color.fromCssColorString(
+          (losByTrack.get(id) || { clear: true }).clear ? GREEN : RED).withAlpha(.85), false),
+      }),
+    },
+  }));
+}
+
 /* 回放轮重启/航迹消亡：以 /api/situation 为准做实体回收 */
 function reconcile(tracksLive) {
   for (const id of [...entityByTrack.keys()]) {
@@ -560,7 +607,9 @@ function reconcile(tracksLive) {
       viewer.entities.remove(entityByTrack.get(id));
       viewer.entities.remove(dropByTrack.get(id)[0]);
       viewer.entities.remove(dropByTrack.get(id)[1]);
+      viewer.entities.remove(losEntByTrack.get(id));
       entityByTrack.delete(id); dropByTrack.delete(id); trails.delete(id);
+      losEntByTrack.delete(id); losByTrack.delete(id);   // 通视线随实体回收
       alertUntil.delete(id);  // 告警高亮计时随实体回收，防长会话泄漏
     }
   }
@@ -570,6 +619,8 @@ function reconcile(tracksLive) {
 function ingestTrack(d) {
   upsertTrack(d);
   upsertDrop(d.track_id);
+  upsertLos(d.track_id);
+  computeLos(d.track_id);   // D2-b：1-2Hz 重算通视（缓存供详情卡/线色读）
   const t = tracks.get(d.track_id);
   if (t) {
     const tr = (trails.get(d.track_id) || (trails.set(d.track_id, []), trails.get(d.track_id)));
