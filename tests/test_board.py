@@ -85,6 +85,16 @@ def test_static_3d_page_fov_outline_guard(client: TestClient) -> None:
     assert "height: 0,\n    outline: true" in flat
 
 
+def test_html_pages_no_heuristic_cache(client: TestClient) -> None:
+    """HTML 页必须禁启发式缓存（Cache-Control: no-cache，仍可 304 协商）。
+
+    教训：3d.html 修复上线后浏览器从缓存吐旧版页面，渲染循环崩溃
+    「假性复活」；vendor 大件（Cesium.js）不受影响继续走缓存。"""
+    for path in ("/", "/3d.html", "/login.html"):
+        r = client.get(path)
+        assert r.headers.get("cache-control") == "no-cache", path
+
+
 def test_situation_empty(client: TestClient) -> None:
     r = client.get("/api/situation")
     assert r.status_code == 200

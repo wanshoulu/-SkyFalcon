@@ -211,27 +211,34 @@ def create_app() -> FastAPI:
     app.mount("/vendor", StaticFiles(directory=static_dir / "vendor", check_dir=False),
               name="board-vendor")
 
+    def _html(path: str) -> FileResponse:
+        """HTML 页面禁用启发式缓存（Cache-Control: no-cache，仍走 ETag
+        协商 304）。教训：3d.html 渲染循环崩溃修复上线后，浏览器从启发式
+        缓存吐旧版页面、故障「假性复活」。vendor 大件不受影响。"""
+        return FileResponse(static_dir / path,
+                            headers={"Cache-Control": "no-cache"})
+
     @app.get("/login.html")
     async def login_page() -> FileResponse:
-        return FileResponse(static_dir / "login.html")
+        return _html("login.html")
 
     @app.get("/3d.html")
     async def board3d(request: Request) -> Response:
         if not auth_enabled:
-            return FileResponse(static_dir / "3d.html")
+            return _html("3d.html")
         user = auth.verify_cookie(request.cookies.get(auth.COOKIE_NAME))
         if user is None:
             return RedirectResponse(url="/login.html", status_code=302)
-        return FileResponse(static_dir / "3d.html")
+        return _html("3d.html")
 
     @app.get("/")
     async def root(request: Request) -> Response:
         if not auth_enabled:
-            return FileResponse(static_dir / "index.html")
+            return _html("index.html")
         user = auth.verify_cookie(request.cookies.get(auth.COOKIE_NAME))
         if user is None:
             return RedirectResponse(url="/login.html", status_code=302)
-        return FileResponse(static_dir / "index.html")
+        return _html("index.html")
 
     return app
 
