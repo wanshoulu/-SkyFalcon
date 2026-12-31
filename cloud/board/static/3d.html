@@ -22,11 +22,11 @@
     --border: #e4e4e7;
     --border-strong: #d4d4d8;
     --text: #18181b;
-    --secondary: #71717a;
+    --secondary: #52525b;
     --heading: #18181b;
     --accent: #84b745;
     --accent-hover: #76a63c;
-    --on-accent: #ffffff;
+    --on-accent: #1a2e05;
     --warn: #e0a800;
     --danger: #d93a3a;
     --ok: #84b745;
@@ -90,8 +90,17 @@
     width: 100%; height: 100%;
   }
   /* Cesium 默认黑工具条与浅色系冲突：隐藏（交互用右键拖拽/滚轮） */
-  #cesium-container .cesium-viewer-bottom { display: none; }
   #cesium-container .cesium-viewer-toolbar { display: none; }
+  /* Esri 影像/地形归因（许可合规）必须可见：浅色化并右置，避开左下图例 */
+  #cesium-container .cesium-viewer-bottom {
+    display: flex; justify-content: flex-end; background: transparent;
+    left: auto; right: 4px; bottom: 0; padding-right: 4px;
+  }
+  #cesium-container .cesium-viewer-bottom .cesium-credit-textContainer,
+  #cesium-container .cesium-viewer-bottom .cesium-credit-logoContainer {
+    background: rgba(255,255,255,.92); border-radius: .25rem; padding: 0 .25rem;
+  }
+  #cesium-container .cesium-viewer-bottom a { color: #52525b; }
   .scene-hud {
     position: absolute; top: .75rem; right: .75rem;
     display: flex; gap: .375rem; z-index: 5;
@@ -104,13 +113,18 @@
   }
   .scene-hud button:hover { border-color: var(--accent); color: var(--accent-hover); }
   .legend {
-    position: absolute; left: .75rem; bottom: .75rem; z-index: 5;
-    font-size: .6875rem; color: var(--secondary); line-height: 1.6;
+    /* 抬高避开 Cesium 底部归因带（logo+归因行，窄视口下会换行到 ~40px 高） */
+    position: absolute; left: .75rem; bottom: 2.75rem; z-index: 5;
+    font-size: .75rem; color: var(--secondary); line-height: 1.6;
+    max-width: 340px;   /* 窄视口下长说明换行收窄，不与 Cesium 归因带横向互叠 */
+  }
     background: rgba(255,255,255,.92); border: 1px solid var(--border);
     border-radius: .375rem; padding: .4rem .6rem; box-shadow: var(--shadow);
   }
   .legend .k { display: inline-block; width: 10px; height: 10px;
                 border-radius: 50%; margin-right: 5px; vertical-align: -1px; }
+  .legend .credit { display: block; margin-top: 4px; padding-top: 4px;
+                    border-top: 1px solid var(--border); color: var(--secondary); }
   .scene-note {
     position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
     z-index: 6; max-width: 420px; text-align: center;
@@ -195,6 +209,9 @@
     <span class="k" style="background:#e0a800;margin-left:.5rem"></span>高速(&gt;15m/s)
     <span class="k" style="background:#d93a3a;margin-left:.5rem"></span>告警<br>
     虚垂线 = 50m 等高平面投影（mono EO/IR 无测高）· 金字塔体 = EO/IR 视场（直下视）
+    <!-- 地形归因直显：ArcGISTiledElevationTerrainProvider 的 credit 传参在
+         Cesium 1.148 不上屏（折叠进 Data attribution 链接），并入图例静态直显 -->
+    <span class="credit">Terrain © Esri WorldElevation3D</span>
   </div>
   <div class="scene-note" id="vendor-note">
     <b>CesiumJS 未安装</b><br>
@@ -275,7 +292,8 @@ viewer.scene.fog.enabled = false;         // 近地场景雾效无感，省渲�
 viewer.imageryLayers.addImageryProvider(new Cesium.UrlTemplateImageryProvider({
   url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
   maximumLevel: 19,
-  credit: "Imagery © Esri, Maxar, Earthstar Geographics",
+  /* Credit(文本, showOnScreen=true)：归因常驻直显（许可合规），不折叠进链接 */
+  credit: new Cesium.Credit("Imagery © Esri, Maxar, Earthstar Geographics", true),
 }));
 /* 站点 ±GRID_M 单贴图地面网格（tools/gen_board3d_assets.py 产物）：
    叠在卫星影像上作 300m 场地参照，alpha 压低保真实感 */
@@ -292,7 +310,8 @@ gridLayer.alpha = 0.5;
    按采样高程摆放；断网瓦片静默缺失时回退椭球沙盘（GROUND 全 0）。 */
 const GROUND = { site: 0, cs: [0, 0, 0, 0] };   // 采样前回退椭球面
 Cesium.ArcGISTiledElevationTerrainProvider.fromUrl(
-  "https://elevation3d.arcgis.com/arcgis/rest/services/WorldElevation3D/Terrain3D/ImageServer")
+  "https://elevation3d.arcgis.com/arcgis/rest/services/WorldElevation3D/Terrain3D/ImageServer",
+  { credit: new Cesium.Credit("Terrain © Esri WorldElevation3D", true) })
   .then(tp => {
     viewer.terrainProvider = tp;
     const probes = [[0, 0], [-FOV_HALF_E, -FOV_HALF_N], [FOV_HALF_E, -FOV_HALF_N],

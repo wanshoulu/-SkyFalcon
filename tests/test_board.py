@@ -151,6 +151,7 @@ def test_static_3d_page_real_terrain_guard(client: TestClient) -> None:
     assert "sampleTerrainMostDetailed" in flat   # 采样真实高程摆地面元素
     assert "GROUND.cs" in flat and "GROUND.site" in flat
     assert "at(t.p3.e, t.p3.n, GROUND.site)" in flat   # 航迹垂线落真实地面
+    assert "Terrain © Esri WorldElevation3D" in flat   # 地形归因并入图例直显（许可合规）
 
 
 def test_static_3d_page_metric_units_guard(client: TestClient) -> None:
@@ -180,6 +181,7 @@ def test_static_3d_page_real_imagery_guard(client: TestClient) -> None:
     flat = r.text.replace("\r\n", "\n")
     assert "server.arcgisonline.com" in flat   # 公开瓦片源（无 ion 依赖）
     assert "UrlTemplateImageryProvider" in flat
+    assert 'new Cesium.Credit("Imagery © Esri, Maxar, Earthstar Geographics", true)' in flat
     assert "skyAtmosphere.show = true" in flat
     assert "skyBox.show = true" in flat
     assert "gridLayer.alpha = 0.5" in flat     # 网格降为叠加层
