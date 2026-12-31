@@ -149,6 +149,18 @@ def test_static_3d_page_pick_detail_guard(client: TestClient) -> None:
     assert "infoBox: false" in flat
 
 
+def test_static_3d_page_real_imagery_guard(client: TestClient) -> None:
+    """真实地理环境仿真（D1）：Esri World Imagery 免 token 卫星底图 +
+    大气/星空开启；场地网格降为半透明叠加层（断网回退沙盘）。"""
+    r = client.get("/3d.html")
+    flat = r.text.replace("\r\n", "\n")
+    assert "server.arcgisonline.com" in flat   # 公开瓦片源（无 ion 依赖）
+    assert "UrlTemplateImageryProvider" in flat
+    assert "skyAtmosphere.show = true" in flat
+    assert "skyBox.show = true" in flat
+    assert "gridLayer.alpha = 0.5" in flat     # 网格降为叠加层
+
+
 def test_situation_empty(client: TestClient) -> None:
     r = client.get("/api/situation")
     assert r.status_code == 200

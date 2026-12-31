@@ -251,7 +251,7 @@ const dLon = m => m / (M_PER_DEG * Math.cos(SITE.lat * Math.PI / 180));
 const at = (eastM, northM, alt) =>
   Cesium.Cartesian3.fromDegrees(SITE.lon + dLon(eastM), SITE.lat + dLat(northM), alt);
 
-/* ── Cesium 初始化（离线：单贴图 + 椭球，无 ion）──────────── */
+/* ── Cesium 初始化（无 ion token：公开瓦片底图，见下方影像层）─ */
 const viewer = new Cesium.Viewer("cesium-container", {
   baseLayer: false,            // 不请求 Cesium ion 默认影像（免 token）
   baseLayerPicker: false, geocoder: false, homeButton: false,
@@ -261,23 +261,31 @@ const viewer = new Cesium.Viewer("cesium-container", {
   selectionIndicator: true,
 });
 
-/* 椭球底色 = 页面 zinc-100，场景白底无天空盒（工程沙盘观感） */
+/* 椭球底色 = 瓦片未加载/断网时的回退色（浅灰沙盘感） */
 viewer.scene.globe.baseColor = Cesium.Color.fromCssColorString("#f4f4f5");
 viewer.scene.globe.enableLighting = false;
-viewer.scene.backgroundColor = Cesium.Color.fromCssColorString("#ffffff");
-viewer.scene.skyBox.show = false;
-viewer.scene.sun.show = false;
-viewer.scene.moon.show = false;
-viewer.scene.skyAtmosphere.show = false;
-viewer.scene.fog.enabled = false;
+viewer.scene.skyBox.show = true;          // vendor 自带星空纹理（真实地球观感）
+viewer.scene.skyAtmosphere.show = true;   // 地平线大气渐变
+viewer.scene.sun.show = true;
+viewer.scene.moon.show = true;
+viewer.scene.fog.enabled = false;         // 近地场景雾效无感，省渲染
 
-/* 站点 ±GRID_M 单贴图地面网格（tools/gen_board3d_assets.py 产物） */
-viewer.imageryLayers.addImageryProvider(new Cesium.SingleTileImageryProvider({
+/* 底图：Esri World Imagery 公开卫星瓦片（免 token，z0-19）——真实地理
+   环境仿真（D1）。断网/离线部署时瓦片静默缺失，回退椭球底色+网格沙盘。 */
+viewer.imageryLayers.addImageryProvider(new Cesium.UrlTemplateImageryProvider({
+  url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+  maximumLevel: 19,
+  credit: "Imagery © Esri, Maxar, Earthstar Geographics",
+}));
+/* 站点 ±GRID_M 单贴图地面网格（tools/gen_board3d_assets.py 产物）：
+   叠在卫星影像上作 300m 场地参照，alpha 压低保真实感 */
+const gridLayer = viewer.imageryLayers.addImageryProvider(new Cesium.SingleTileImageryProvider({
   url: "/static/3d/ground_grid.png",
   rectangle: Cesium.Rectangle.fromDegrees(
     SITE.lon - dLon(GRID_M), SITE.lat - dLat(GRID_M),
     SITE.lon + dLon(GRID_M), SITE.lat + dLat(GRID_M)),
 }));
+gridLayer.alpha = 0.5;
 
 /* ── 站点与 EO/IR 视场投影（geo.py 标定假设的忠实呈现）───── */
 viewer.entities.add({
