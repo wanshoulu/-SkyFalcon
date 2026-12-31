@@ -119,6 +119,36 @@ def test_static_3d_page_auth401_guard(client: TestClient) -> None:
     assert 'if (r.status === 401) location.replace("/login.html");' in flat
 
 
+def test_static_3d_page_fov_volume_guard(client: TestClient) -> None:
+    """视场从贴地矩形升级为三维视锥体（A，2026-12-31 业界对标）：
+    4 个 perPositionHeight 三角侧面撑起金字塔体，业界 sensor volume 口径。"""
+    r = client.get("/3d.html")
+    flat = r.text.replace("\r\n", "\n")
+    assert "perPositionHeight: true" in flat
+    assert "FOV_APEX" in flat
+    assert "new Cesium.PolygonHierarchy([FOV_APEX, FOV_CS[i], FOV_CS[(i + 1) % 4]])" in flat
+
+
+def test_static_3d_page_metric_units_guard(client: TestClient) -> None:
+    """3D 米制场景速度统一 m/s（B）：像素速度仅保留在相机平面语义的
+    2D 视图；换算口径 SITE.mPerPx（0.05 m/px），阈值 15m/s。"""
+    r = client.get("/3d.html")
+    flat = r.text.replace("\r\n", "\n")
+    assert "px/s" not in flat
+    assert "SITE.mPerPx" in flat
+    assert "&gt;15m/s" in flat  # 图例阈值（300px/s × 0.05）
+
+
+def test_static_3d_page_pick_detail_guard(client: TestClient) -> None:
+    """实体点选 → 侧栏详情卡（C）：selectedEntityChanged 驱动 + 1Hz 联动，
+    关闭原生 infoBox 防双卡。"""
+    r = client.get("/3d.html")
+    flat = r.text.replace("\r\n", "\n")
+    assert "viewer.selectedEntityChanged.addEventListener" in flat
+    assert 'id="detail-body"' in flat
+    assert "infoBox: false" in flat
+
+
 def test_situation_empty(client: TestClient) -> None:
     r = client.get("/api/situation")
     assert r.status_code == 200

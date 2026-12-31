@@ -137,6 +137,13 @@
     border-bottom: 1px solid var(--border); color: var(--secondary); flex: none;
   }
   #alerts { flex: 1; overflow-y: auto; padding: .5rem .75rem; font-size: .75rem; }
+  #detail-body { padding: .5rem .75rem; font-size: .75rem; border-bottom: 1px solid var(--border); flex: none; }
+  #detail-body .row { display: flex; justify-content: space-between; gap: .75rem; padding: .1875rem 0; }
+  #detail-body .lab { color: var(--secondary); white-space: nowrap; }
+  #detail-body .row b { text-align: right; font-weight: 600; word-break: break-all; }
+  #detail-body .hint { color: var(--secondary); }
+  .tag { font-size: .625rem; padding: 1px 6px; border-radius: .25rem; background: rgba(132,183,69,.15); color: var(--ok); }
+  .tag-red { background: #fdecec; color: var(--danger); }
   .alert {
     padding: .375rem .5rem; margin-bottom: .375rem; border-radius: .375rem;
     background: rgba(224, 168, 0, .12); border-left: 3px solid var(--warn);
@@ -185,9 +192,9 @@
   </div>
   <div class="legend">
     <span class="k" style="background:#84b745"></span>巡航
-    <span class="k" style="background:#e0a800;margin-left:.5rem"></span>高速(&gt;300px/s)
+    <span class="k" style="background:#e0a800;margin-left:.5rem"></span>高速(&gt;15m/s)
     <span class="k" style="background:#d93a3a;margin-left:.5rem"></span>告警<br>
-    虚垂线 = 50m 等高平面投影（mono EO/IR 无测高）· 虚矩形 = EO/IR 视场投影
+    虚垂线 = 50m 等高平面投影（mono EO/IR 无测高）· 金字塔体 = EO/IR 视场（直下视）
   </div>
   <div class="scene-note" id="vendor-note">
     <b>CesiumJS 未安装</b><br>
@@ -196,6 +203,8 @@
   </div>
 </div>
 <aside>
+  <h2>选中航迹</h2>
+  <div id="detail-body"><span class="hint">在场景中点选航迹点（Esc 取消）</span></div>
   <h2>威胁告警</h2>
   <div id="alerts"><div style="color:var(--secondary);padding:12px">等待 SSE 事件流…</div></div>
 </aside>
@@ -247,7 +256,8 @@ const viewer = new Cesium.Viewer("cesium-container", {
   baseLayer: false,            // 不请求 Cesium ion 默认影像（免 token）
   baseLayerPicker: false, geocoder: false, homeButton: false,
   sceneModePicker: false, navigationHelpButton: false, animation: false,
-  timeline: false, fullscreenButton: false, infoBox: true,
+  timeline: false, fullscreenButton: false,
+  infoBox: false,  // 详情卡改为侧栏自绘（C），避免 Cesium 空白 infoBox 双卡并存
   selectionIndicator: true,
 });
 
@@ -296,15 +306,26 @@ viewer.entities.add({
     outline: true, outlineColor: Cesium.Color.fromCssColorString(GREEN).withAlpha(.7),
   },
 });
-/* 相机位（50m）到视场四角的连线束：读作「这片地面是相机看到的」 */
+/* 视场体（业界 sensor volume 口径，A 升级）：站点(50m)直下视金字塔——
+   锥点 = 相机位，锥底 = 地面投影矩形（geo.py 标定假设的忠实呈现）。
+   4 个三角侧面撑起体积（每面三点共面，perPositionHeight 允许逐点高度）。 */
+const FOV_APEX = at(0, 0, SITE.alt);
+const FOV_CS = [at(-FOV_HALF_E, -FOV_HALF_N, 0), at(FOV_HALF_E, -FOV_HALF_N, 0),
+                at(FOV_HALF_E, FOV_HALF_N, 0), at(-FOV_HALF_E, FOV_HALF_N, 0)];
+const FOV_FACE = Cesium.Color.fromCssColorString(GREEN).withAlpha(.05);
+for (let i = 0; i < 4; i++)
+  viewer.entities.add({
+    polygon: {
+      hierarchy: new Cesium.PolygonHierarchy([FOV_APEX, FOV_CS[i], FOV_CS[(i + 1) % 4]]),
+      perPositionHeight: true,
+      material: FOV_FACE,
+    },
+  });
+/* 相机位到视场四角的辐条虚线：读作「这片地面+空中锥体是相机看到的」 */
 viewer.entities.add({
   polyline: {
-    positions: (() => {
-      const cam = at(0, 0, SITE.alt);
-      const cs = [at(-FOV_HALF_E, -FOV_HALF_N, 0), at(FOV_HALF_E, -FOV_HALF_N, 0),
-                  at(FOV_HALF_E, FOV_HALF_N, 0), at(-FOV_HALF_E, FOV_HALF_N, 0)];
-      return [cam, cs[0], cam, cs[1], cam, cs[2], cam, cs[3]];
-    })(),
+    positions: [FOV_APEX, FOV_CS[0], FOV_APEX, FOV_CS[1],
+                FOV_APEX, FOV_CS[2], FOV_APEX, FOV_CS[3]],
     width: 1,
     material: new Cesium.PolylineDashMaterialProperty(
       { color: Cesium.Color.fromCssColorString(GREEN).withAlpha(.5) }),
@@ -317,8 +338,8 @@ const entityByTrack = new Map();
 function trackColor(t, id) {
   const alerted = (alertUntil.get(id) || 0) > performance.now();
   if (alerted) return RED;
-  const spd = Math.hypot(t.vx, t.vy);
-  return spd > 300 ? AMBER : GREEN;
+  const spd = Math.hypot(t.vx, t.vy) * SITE.mPerPx;  // 像素速度 → m/s（0.05 m/px）
+  return spd > 15 ? AMBER : GREEN;
 }
 
 /* v1.5：pos_3d（双站 3D，契约 §4c）优先——ENU 定位，u 换算绝对海拔
@@ -349,7 +370,7 @@ function buildEntity(id) {
     const tr = trails.get(id);
     return tr ? tr.map(p => p.cart) : [];
   };
-  return viewer.entities.add({
+  const ent = viewer.entities.add({
     position: new Cesium.CallbackProperty(posOf, false),
     point: {
       pixelSize: new Cesium.CallbackProperty(() => {
@@ -365,11 +386,11 @@ function buildEntity(id) {
       text: new Cesium.CallbackProperty(() => {
         const t = tracks.get(id);
         if (!t) return id;
-        const spd = Math.hypot(t.vx, t.vy);
+        const spd = Math.hypot(t.vx, t.vy) * SITE.mPerPx;  // 3D 米制场景统一 m/s
         let extra = "";
         if (t.p3 && t.p3.sigma) extra = ` σ${Math.max(...t.p3.sigma).toFixed(1)}m`;
         else if (t.est) extra = ` R~${t.est.range_m.toFixed(0)}m`;
-        return `${id} ${spd.toFixed(0)}px/s q=${(t.quality ?? 0).toFixed(1)}${extra}`;
+        return `${id} ${spd.toFixed(1)}m/s q=${(t.quality ?? 0).toFixed(1)}${extra}`;
       }, false),
       font: "12px Consolas, monospace",
       fillColor: new Cesium.CallbackProperty(
@@ -390,7 +411,41 @@ function buildEntity(id) {
         () => Cesium.Color.fromCssColorString(trackColor(tracks.get(id) || {vx:0,vy:0}, id)).withAlpha(.55), false)),
     },
   });
+  ent.sfTrackId = id;  // 点选详情卡标记（C）：纯运行态，不进 Cesium 序列化
+  return ent;
 }
+
+/* ── 选中航迹详情卡（C：业界标配实体点选，1Hz 联动刷新）─────── */
+let selectedId = null;
+function renderDetail() {
+  const box = document.getElementById("detail-body");
+  const t = selectedId ? tracks.get(selectedId) : null;
+  if (!t) {
+    box.innerHTML = '<span class="hint">在场景中点选航迹点（Esc 取消）</span>';
+    return;
+  }
+  const spd = Math.hypot(t.vx, t.vy) * SITE.mPerPx;
+  const alerted = (alertUntil.get(selectedId) || 0) > performance.now();
+  const sig = t.p3 && t.p3.sigma ? `σ ${Math.max(...t.p3.sigma).toFixed(1)} m`
+            : (t.est ? `R~${t.est.range_m.toFixed(0)} m` : "—");
+  const pos = t.p3
+    ? `E ${t.p3.e.toFixed(1)} · N ${t.p3.n.toFixed(1)} · U+${t.p3.u.toFixed(1)} m`
+    : (t.geo ? `${t.geo.lat.toFixed(5)}, ${t.geo.lon.toFixed(5)}, ${t.geo.alt_m} m` : "—");
+  box.innerHTML =
+    `<div class="row"><b>${esc(selectedId)}</b>` +
+    `<span class="${alerted ? "tag tag-red" : "tag"}">${alerted ? "告警" : spd > 15 ? "高速" : "巡航"}</span></div>` +
+    `<div class="row"><span class="lab">速度</span><b>${spd.toFixed(1)} m/s</b></div>` +
+    `<div class="row"><span class="lab">定位质量</span><b>q=${(t.quality ?? 0).toFixed(2)}</b></div>` +
+    `<div class="row"><span class="lab">不确定度</span><b>${sig}</b></div>` +
+    `<div class="row"><span class="lab">位置</span><b>${pos}</b></div>`;
+}
+viewer.selectedEntityChanged.addEventListener(ent => {
+  selectedId = ent && ent.sfTrackId ? ent.sfTrackId : null;
+  renderDetail();
+});
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape") viewer.selectedEntity = undefined;  // Esc 清除选中
+});
 
 /* 垂线与地面投影点：单独实体（polyline 只能一条/实体） */
 const dropByTrack = new Map();
@@ -475,6 +530,7 @@ function refreshSituation() {
     el.innerHTML = (p95 ? p95.toFixed(0) : "—") + "<small> ms</small>";
     el.className = "value " + (p95 > 500 ? "danger" : p95 > 250 ? "warn" : "ok");
     document.getElementById("m-n").textContent = lag.n || 0;
+    renderDetail();  // 详情卡 1Hz 联动（速度/告警状态随秒级对账刷新）
   }).catch(() => {});
 }
 
