@@ -95,6 +95,30 @@ def test_html_pages_no_heuristic_cache(client: TestClient) -> None:
         assert r.headers.get("cache-control") == "no-cache", path
 
 
+def test_static_3d_page_lifecycle_guards(client: TestClient) -> None:
+    """3D 页生命周期守卫（2026-12-31 P2）。
+
+    - alertUntil 随 reconcile 实体回收同步清理（防长会话 Map 泄漏）；
+    - 尾迹双通道（SSE 2Hz + situation 1Hz 对账）重喂去重：位移 <1cm
+       不入尾迹，静止目标不再每秒堆积重复点。"""
+    r = client.get("/3d.html")
+    flat = r.text.replace("\r\n", "\n")
+    assert "alertUntil.delete(id)" in flat
+    assert "Cesium.Cartesian3.distance(tr[tr.length - 1].cart, pos) < 0.01" in flat
+
+
+def test_static_3d_page_auth401_guard(client: TestClient) -> None:
+    """会话过期(401)不得静默空转：situation 轮询与 SSE 失联均需跳转
+    /login.html（此前 .catch(()=>{}) 吞 401，页面假活着）。
+    SF_AUTH=off 演示模式无 401，此守卫不生效。"""
+    r = client.get("/3d.html")
+    flat = r.text.replace("\r\n", "\n")
+    # situation 轮询：401 直接跳登录
+    assert 'if (r.status === 401) { location.replace("/login.html"); return; }' in flat
+    # SSE onerror：先探 session，401 跳登录，否则退避重连
+    assert 'if (r.status === 401) location.replace("/login.html");' in flat
+
+
 def test_situation_empty(client: TestClient) -> None:
     r = client.get("/api/situation")
     assert r.status_code == 200

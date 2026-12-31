@@ -435,6 +435,7 @@ function reconcile(tracksLive) {
       viewer.entities.remove(dropByTrack.get(id)[0]);
       viewer.entities.remove(dropByTrack.get(id)[1]);
       entityByTrack.delete(id); dropByTrack.delete(id); trails.delete(id);
+      alertUntil.delete(id);  // 告警高亮计时随实体回收，防长会话泄漏
     }
   }
 }
@@ -446,15 +447,22 @@ function ingestTrack(d) {
   const t = tracks.get(d.track_id);
   if (t) {
     const tr = (trails.get(d.track_id) || (trails.set(d.track_id, []), trails.get(d.track_id)));
-    tr.push({ cart: trackPos(t) || at(0, 0, SITE.alt),
-              at: performance.now() });
     while (tr.length && performance.now() - tr[0].at > TRAIL_SEC * 1000) tr.shift();
     if (tr.length > 120) tr.splice(0, tr.length - 120);
+    /* SSE(2Hz)+situation(1Hz) 双通道会重喂同一时刻的点：位移 <1cm
+       （静止/重复帧）不入尾迹，静止目标不再每秒堆积重复点。 */
+    const pos = trackPos(t) || at(0, 0, SITE.alt);
+    if (tr.length && Cesium.Cartesian3.distance(tr[tr.length - 1].cart, pos) < 0.01) return;
+    tr.push({ cart: pos, at: performance.now() });
   }
 }
 
 function refreshSituation() {
-  fetch("/api/situation").then(r => r.json()).then(s => {
+  fetch("/api/situation").then(r => {
+    if (r.status === 401) { location.replace("/login.html"); return; }  // 会话过期不再静默空转
+    return r.json();
+  }).then(s => {
+    if (!s) return;
     const live = new Map();
     for (const t of (s.tracks || [])) { live.set(t.track_id, t); ingestTrack(t); }
     reconcile(live);
@@ -492,7 +500,13 @@ function connectSSE() {
   es.onopen = () => { badge.textContent = "SSE connected"; badge.className = "conn conn-ok"; };
   es.onerror = () => {
     badge.textContent = "SSE reconnecting…"; badge.className = "conn conn-bad";
-    es.close(); setTimeout(connectSSE, 2000);
+    es.close();
+    /* 会话过期(401)时 EventSource 只会反复失败：先探一次 session，
+       401 跳登录，否则退避重连。 */
+    fetch("/api/session").then(r => {
+      if (r.status === 401) location.replace("/login.html");
+      else setTimeout(connectSSE, 2000);
+    }).catch(() => setTimeout(connectSSE, 2000));
   };
   es.onmessage = ev => {
     try {
