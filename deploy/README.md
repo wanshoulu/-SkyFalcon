@@ -31,28 +31,28 @@ mosquitto fallback 以 compose profile 隔离（ADR-001 / risk R05），M1 未�
 代码经 bare repo + post-receive hook 同步（`git push deploy main` 即部署），
 与本地演示栈同构、与 compose 生产口径解耦。
 
-一次性初始化（服务器 IP 以 192.144.137.185 为例）：
+一次性初始化（`<server-ip>` 为服务器公网 IP 占位符，替换为目标机器）：
 
 ```bash
 # 1) bare repo + 自动 checkout hook（work tree = ~/skyfalcon）
-ssh ubuntu@192.144.137.185 \
+ssh ubuntu@<server-ip> \
   'mkdir -p ~/skyfalcon ~/skyfalcon.git && git init --bare -b main ~/skyfalcon.git && \
    printf "#!/bin/bash\nGIT_WORK_TREE=/home/ubuntu/skyfalcon git checkout -f main\n" \
    > ~/skyfalcon.git/hooks/post-receive && chmod +x ~/skyfalcon.git/hooks/post-receive'
 
 # 2) 代码同步（本地仓库执行）
-git remote add deploy ubuntu@192.144.137.185:skyfalcon.git
+git remote add deploy ubuntu@<server-ip>:skyfalcon.git
 git push deploy main
 
 # 3) venv + 依赖（Python 3.12 实测 140 单测全绿）
-ssh ubuntu@192.144.137.185 'python3 -m venv ~/skyfalcon/.venv && \
+ssh ubuntu@<server-ip> 'python3 -m venv ~/skyfalcon/.venv && \
   ~/skyfalcon/.venv/bin/pip install -i https://pypi.tuna.tsinghua.edu.cn/simple \
   -r ~/skyfalcon/requirements-m1.txt -r ~/skyfalcon/requirements-dev.txt'
 
 # 4) Cesium vendor（gitignore，~22MB 一次性上传；改 HTML/JS 无需重传）
 tar -czf vendor.tgz -C cloud/board/static vendor
-scp vendor.tgz ubuntu@192.144.137.185:/tmp/ && rm vendor.tgz
-ssh ubuntu@192.144.137.185 'tar -xzf /tmp/vendor.tgz -C ~/skyfalcon/cloud/board/static'
+scp vendor.tgz ubuntu@<server-ip>:/tmp/ && rm vendor.tgz
+ssh ubuntu@<server-ip> 'tar -xzf /tmp/vendor.tgz -C ~/skyfalcon/cloud/board/static'
 ```
 
 日常迭代：本地改码 → 单测绿 → `git push deploy main` → 服务器
@@ -64,7 +64,7 @@ ssh ubuntu@192.144.137.185 'tar -xzf /tmp/vendor.tgz -C ~/skyfalcon/cloud/board/
 开机自启（可选，服务器重启后栈自动拉起）：
 
 ```bash
-ssh ubuntu@192.144.137.185 "printf '%s\n' \
+ssh ubuntu@<server-ip> "printf '%s\n' \
   '@reboot /home/ubuntu/skyfalcon/deploy/remote_dev.sh start >> /home/ubuntu/skyfalcon/data/logs/reboot.log 2>&1' \
   | crontab - && crontab -l"
 ```

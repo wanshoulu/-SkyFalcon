@@ -222,6 +222,17 @@ def test_ingest_updates_situation() -> None:
         assert al[0]["level"] == "high"
 
 
+def test_alert_count_is_cumulative() -> None:
+    """整改守卫：alert_count 是累计真值，不受 alerts deque(maxlen=100) 截断。"""
+    with TestClient(create_app()) as c2:
+        loop = asyncio.get_event_loop()
+        for _ in range(120):
+            loop.run_until_complete(c2.app.state.ingest(_alert_msg(), 1.0))
+        sit = c2.get("/api/situation").json()
+        assert sit["alert_count"] == 120  # 旧实现 len(deque) 封顶 100
+        assert len(c2.get("/api/alerts").json()) == 20  # 最近列表口径不变
+
+
 def test_ingest_reaps_stale_tracks() -> None:
     """fusion 删除的航迹不再发布 → 大屏惰性收割（防跨轮鬼影累积）。"""
     def _msg(tid: str, last_update: str) -> dict:
@@ -320,3 +331,82 @@ def test_health(client: TestClient) -> None:
     r = client.get("/api/health")
     assert r.status_code == 200
     assert r.json()["status"] == "ok"
+
+
+def test_sse_replays_ring_buffer_to_new_connection() -> None:
+    """board.md §4 契约守卫：新连接先补放 30s 窗口历史，再进实时流。
+
+    与 test_sse_stream_delivers_track_and_alert 互补：那端 ingest 在连接
+    之后（实时流路径）；本端 ingest 先于连接——若补放缺失，连接 6s 内
+    只有 keepalive、无 data 帧，首帧断言即失败。
+    """
+    import asyncio
+    import socket
+    import threading
+    import time
+    import urllib.request
+    from contextlib import asynccontextmanager
+
+    import uvicorn
+
+    ingested: list[bool] = []
+
+    def make_app():
+        app = create_app()
+
+        @asynccontextmanager
+        async def lifespan(_: object):
+            async def do() -> None:
+                await asyncio.sleep(0.1)
+                await app.state.ingest(_track_msg(), 12.0)
+                await app.state.ingest(_alert_msg(), 13.0)
+                ingested.append(True)
+            asyncio.get_running_loop().create_task(do())
+            yield
+
+        app.router.lifespan_context = lifespan  # type: ignore[attr-defined]
+        return app
+
+    app = make_app()
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = int(s.getsockname()[1])
+    config = uvicorn.Config(app, host="127.0.0.1", port=port,
+                            log_level="warning")
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    for _ in range(50):
+        if server.started:
+            break
+        time.sleep(0.1)
+
+    try:
+        # 等 lifespan 注入完成：消息已在 history 窗口内、连接晚于 ingest
+        for _ in range(50):
+            if ingested:
+                break
+            time.sleep(0.1)
+        assert ingested, "lifespan 注入任务未执行"
+        req = urllib.request.urlopen(
+            f"http://127.0.0.1:{port}/api/events", timeout=8)
+        t0 = time.monotonic()
+        first_type: str | None = None
+        got: dict[str, bool] = {}
+        while time.monotonic() - t0 < 6:
+            line = req.readline()
+            if not line:
+                break
+            s = line.decode(errors="replace").strip()
+            if s.startswith("data: "):
+                msg = json.loads(s[6:])
+                if first_type is None:
+                    first_type = msg["type"]  # 首帧必为补放（无实时消息）
+                got[msg["type"]] = True
+                if len(got) >= 2:
+                    break
+        assert first_type == "track", f"首帧非补放 track: {first_type}"
+        assert got.get("alert"), f"SSE 缺补放 alert: {got}"
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)

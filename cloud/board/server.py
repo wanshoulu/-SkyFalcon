@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 from collections import deque
 from pathlib import Path
 from typing import Any
@@ -51,8 +52,10 @@ def create_app() -> FastAPI:
 
     state: dict[str, Any] = {
         "tracks": {},          # track_id → track payload（最新）
-        "alerts": deque(maxlen=100),
+        "alerts": deque(maxlen=100),  # 最近告警列表（/api/alerts 用）
+        "alert_total": 0,      # 累计告警真值（deque maxlen 只截列表，不作计数）
         "lag_samples": [],     # (recv_wallclock, msg_ts) 对
+        "history": deque(),    # (recv_wall, msg) 环形窗口 → SSE 补放（board.md §4）
         "subs": [],            # asyncio.Queue 列表
     }
     lock = asyncio.Lock()
@@ -121,6 +124,14 @@ def create_app() -> FastAPI:
                             del state["tracks"][tid]
             elif msg["type"] == "alert":
                 state["alerts"].append(msg["data"])
+                state["alert_total"] += 1
+            # 环形窗口维护（board.md §4）：ingest 即入 history，窗口外
+            # （>RING_BUFFER_SECONDS）旧帧 popleft——有界，长跑不涨
+            now_wall = time.monotonic()
+            state["history"].append((now_wall, msg))
+            while (state["history"]
+                   and now_wall - state["history"][0][0] > RING_BUFFER_SECONDS):
+                state["history"].popleft()
             state["lag_samples"].append(lag_ms)
             if len(state["lag_samples"]) > 600:
                 state["lag_samples"].pop(0)
@@ -147,12 +158,15 @@ def create_app() -> FastAPI:
         return snapshot()
 
     async def reset_lag() -> None:
-        """新回放会话：清 lag 样本与航迹（跨会话混合会污染 P95 口径，
-        且旧轮航迹 last_update 停在老时间轴——新轮时间跳回起点后
-        时间差为负，惰性收割永不触发 → 鬼影跨轮累积）。"""
+        """新回放会话：清 lag 样本、航迹、补放窗口与告警计数（跨会话
+        混合会污染 P95 口径，且旧轮航迹 last_update 停在老时间轴——
+        新轮时间跳回起点后时间差为负，惰性收割永不触发 → 鬼影跨轮
+        累积；旧轮 history 补放给新会话同样是跨会话污染）。"""
         async with lock:
             state["lag_samples"].clear()
             state["tracks"].clear()
+            state["history"].clear()
+            state["alert_total"] = 0
 
     app.state.reset_lag = reset_lag
 
@@ -163,7 +177,7 @@ def create_app() -> FastAPI:
             return {
                 "ts": _now_iso(),
                 "tracks": list(state["tracks"].values()),
-                "alert_count": len(state["alerts"]),
+                "alert_count": state["alert_total"],
                 "lag": build_stats(state["lag_samples"]),
             }
 
@@ -179,9 +193,16 @@ def create_app() -> FastAPI:
         q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=200)
         async with lock:
             state["subs"].append(q)
+            # 持锁快照补放历史（board.md §4：新连接先补放 30s 窗口再进
+            # 实时流）：注册 queue 与快照原子化，补放段与实时流之间不丢
+            # 帧；边界重叠帧由消费端幂等吸收（track 按 id 覆盖、alert
+            # 按 alert_id 去重）
+            backlog = list(state["history"])
 
         async def gen():
             try:
+                for _recv_wall, msg in backlog:
+                    yield f"data: {json.dumps(msg, ensure_ascii=False)}\n\n"
                 while True:
                     try:
                         msg = await asyncio.wait_for(q.get(), timeout=15.0)

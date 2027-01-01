@@ -280,6 +280,15 @@ async def run(host: str = "127.0.0.1", port: int = 1883,
                     await ingest({"schema": "sf.v1", "type": "alert",
                                   "ts": ts, "data": payload}, replay_lag_ms)
                 last_levels[t.track_id] = level
+            # last_levels 防泄漏：航迹消亡后 id 不复用（两引擎 id 单调
+            # 递增），残留 entry 只进不出——7×24 回放下随轮次无限增长
+            # （stereo 每轮新 D 序号，约 1-2 万 entry/天）。按当前活跃集
+            # 裁剪；coast 中的航迹仍在 active_tracks() 内，不受影响。
+            active_ids = {t.track_id for t in (*tracks, *stereo_tracks)}
+            if len(active_ids) < len(last_levels):
+                for tid in list(last_levels):
+                    if tid not in active_ids:
+                        del last_levels[tid]
 
             # 2Hz 聚合发布 track。契约 §1 的 2Hz 指数据集时间轴节拍；
             # v0.2 修复：此前用墙钟门控，回放提速 speed>1 时输出分辨率

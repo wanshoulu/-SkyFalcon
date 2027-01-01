@@ -261,6 +261,8 @@ const tracks = new Map();
 const trails = new Map();
 /* trackId → 告警消退时刻（ms） */
 const alertUntil = new Map();
+/* 告警去重（SSE ring buffer 补放重放幂等；上限防长跑内存增长） */
+const seenAlertIds = new Set();
 let alertCount = 0;
 /* D2-b：trackId → {clear, dist} 通视判定缓存（1-2Hz 数据刷新时重算） */
 const losByTrack = new Map();
@@ -657,6 +659,11 @@ function refreshSituation() {
 }
 
 function addAlert(a) {
+  if (a.alert_id) {
+    if (seenAlertIds.has(a.alert_id)) return;  // 补放重放：已渲染过
+    seenAlertIds.add(a.alert_id);
+    if (seenAlertIds.size > 200) seenAlertIds.clear();
+  }
   if (a.track_id) alertUntil.set(a.track_id, performance.now() + 8000);
   const box = document.getElementById("alerts");
   if (box.firstChild && box.firstChild.style && box.firstChild.style.color) box.innerHTML = "";
