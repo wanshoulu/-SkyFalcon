@@ -231,8 +231,20 @@ def test_static_3d_page_geofence_guard(client: TestClient) -> None:
     assert "extrudedHeight: new Cesium.CallbackProperty(" in flat  # 拉伸成体积
     assert "height: new Cesium.CallbackProperty(() => GROUND.site, false)" in flat
     assert "TIER_COLORS = { critical: RED, high: AMBER, medium: GREEN }" in flat
-    assert "立体 50m 低空带" in flat                    # 图例诚实标注
-    assert "50m 以上按平面距离轴评估" in flat
+    assert "m 低空带" in flat                          # 图例诚实标注（ceil 动态）
+    assert "m 以上按平面距离轴评估" in flat
+    # 图例 ceil 动态化：与 GEO.ceil_m（判据同源）联动，SF_LOW_ALT_M 覆盖不撒谎
+    assert 'id="geo-ceil"' in flat and "String(GEO.ceil_m)" in flat
+    # 回退几何与判据默认同源守卫：assess 常量/SF 默认改动后 3d.html 的
+    # GEO_FALLBACK 忘同步会在此红（回退路径只在 /api/geometry 不可用时
+    # 生效，但坐标诚实原则要求回退值不与判据漂移）
+    from cloud.main import CORE_POINTS, VIEW_RADIUS
+    from cloud.threat.assess import DIST_CRITICAL, DIST_HIGH, DIST_MEDIUM, LOW_ALT_M
+    assert (f"core_px: [[{CORE_POINTS[0][0]:g}, {CORE_POINTS[0][1]:g}]]" in flat)
+    assert f"view_radius_px: {VIEW_RADIUS:g}" in flat
+    assert f"ceil_m: {LOW_ALT_M:g}" in flat
+    for v in (DIST_CRITICAL, DIST_HIGH, DIST_MEDIUM):
+        assert f"ratio: {v:g}" in flat   # 注意 0.60 写法含 0.6 前缀，子串可匹配
 
 
 def test_static_2d_page_geofence_guard(client: TestClient) -> None:

@@ -239,9 +239,9 @@
     <span class="k" style="background:#84b745"></span>巡航
     <span class="k" style="background:#e0a800;margin-left:.5rem"></span>高速(&gt;15m/s)
     <span class="k" style="background:#d93a3a;margin-left:.5rem"></span>告警<br>
-    警戒空域（分档圆柱·立体 50m 低空带）：<span class="k" style="background:#d93a3a"></span>危急
+    警戒空域（分档圆柱·立体 <span id="geo-ceil">50</span>m 低空带）：<span class="k" style="background:#d93a3a"></span>危急
     <span class="k" style="background:#e0a800"></span>高
-    <span class="k" style="background:#84b745"></span>监视 · 50m 以上按平面距离轴评估<br>
+    <span class="k" style="background:#84b745"></span>监视 · <span id="geo-ceil2">50</span>m 以上按平面距离轴评估<br>
     虚垂线 = 50m 等高平面投影（mono EO/IR 无测高）· 金字塔体 = EO/IR 视场（直下视）<br>
     站点→目标虚线 = 通视线（绿=通视 · 红=地形遮挡）
     <!-- 地形归因直显：ArcGISTiledElevationTerrainProvider 的 credit 传参在
@@ -442,6 +442,12 @@ viewer.entities.add({
  * 像素→ENU 与 geo.py 同口径（east=(x−cx)·mpp, north=−(y−cy)·mpp）。 */
 function drawGeofence() {
   const [cx, cy] = GEO.img_center_px;
+  /* 图例 ceil 文案与判据同源（SF_LOW_ALT_M 覆盖后圆柱与图例同步换值） */
+  const ceilTxt = String(GEO.ceil_m);
+  for (const id of ["geo-ceil", "geo-ceil2"]) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = ceilTxt;
+  }
   for (const core of GEO.core_px) {
     const e0 = (core[0] - cx) * GEO.m_per_px;
     const n0 = -(core[1] - cy) * GEO.m_per_px;
