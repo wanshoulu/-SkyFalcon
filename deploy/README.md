@@ -64,8 +64,9 @@ ssh ubuntu@192.144.137.185 'tar -xzf /tmp/vendor.tgz -C ~/skyfalcon/cloud/board/
 开机自启（可选，服务器重启后栈自动拉起）：
 
 ```bash
-ssh ubuntu@192.144.137.185 '(crontab -l 2>/dev/null | grep -v remote_dev; \
-  echo "@reboot /home/ubuntu/skyfalcon/deploy/remote_dev.sh start >> /home/ubuntu/skyfalcon/data/logs/reboot.log 2>&1") | crontab -'
+ssh ubuntu@192.144.137.185 "printf '%s\n' \
+  '@reboot /home/ubuntu/skyfalcon/deploy/remote_dev.sh start >> /home/ubuntu/skyfalcon/data/logs/reboot.log 2>&1' \
+  | crontab - && crontab -l"
 ```
 
 演示栈（与 `tools/demo_board.ps1` 同构，`SF_AUTH=off` 演示口径）：
