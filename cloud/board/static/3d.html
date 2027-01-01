@@ -112,6 +112,7 @@
     color: var(--text); cursor: pointer; box-shadow: var(--shadow);
   }
   .scene-hud button:hover { border-color: var(--accent); color: var(--accent-hover); }
+  .scene-hud button.on { background: rgba(132,183,69,.15); color: var(--ok); border-color: var(--accent); }
   .legend {
     /* 抬高避开 Cesium 底部归因带（logo+归因行，窄视口下会换行到 ~40px 高） */
     position: absolute; left: .75rem; bottom: 2.75rem; z-index: 5;
@@ -234,6 +235,7 @@
   <div class="scene-hud">
     <button id="btn-reset" title="回到默认斜视视角">复位视角</button>
     <button id="btn-top" title="垂直俯视站点">俯瞰</button>
+    <button id="btn-audio" title="高等级告警声音提示（ISA-18.2 可听告警；默认关闭，值班环境礼仪）">🔕</button>
   </div>
   <div class="legend">
     <span class="k" style="background:#84b745"></span>巡航
@@ -751,6 +753,39 @@ function refreshSituation() {
 }
 
 const alertRows = new Map();   // alert_id → 行元素（供 alert_status 定位刷新）
+
+/* 声音告警（ISA-18.2 可听告警+可消音，与 index.html 同款）：默认关闭；
+   首次开启即用户手势创建 AudioContext（浏览器自动播放策略合规）。
+   补放帧（msg.replay）不响——断线重连只补状态不重复鸣响 */
+let audioOn = false, audioCtx = null;
+function toggleAudio() {
+  audioOn = !audioOn;
+  const b = document.getElementById("btn-audio");
+  b.textContent = audioOn ? "🔔" : "🔕";
+  b.title = audioOn ? "声音提示开启中（high/critical 实时告警鸣响）" : "高等级告警声音提示（默认关闭）";
+  b.classList.toggle("on", audioOn);
+  if (audioOn) {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+  }
+}
+document.getElementById("btn-audio").onclick = toggleAudio;
+function beepAlert(level) {
+  if (!audioOn || !audioCtx) return;
+  const f = level === "critical" ? 990 : 740;   // critical 更高音、三短；high 双短
+  const n = level === "critical" ? 3 : 2;
+  let t = audioCtx.currentTime;
+  for (let i = 0; i < n; i++) {
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = "sine"; o.frequency.value = f;
+    g.gain.setValueAtTime(0.0, t);
+    g.gain.linearRampToValueAtTime(0.12, t + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+    o.connect(g); g.connect(audioCtx.destination);
+    o.start(t); o.stop(t + 0.18);
+    t += 0.22;
+  }
+}
 function addAlert(a, ts) {
   if (a.alert_id) {
     if (seenAlertIds.has(a.alert_id)) return;  // 补放重放：已渲染过
@@ -856,7 +891,11 @@ function connectSSE() {
     try {
       const msg = JSON.parse(ev.data);
       if (msg.type === "track") ingestTrack(msg.data);
-      else if (msg.type === "alert") addAlert(msg.data, msg.ts);
+      else if (msg.type === "alert") {
+        addAlert(msg.data, msg.ts);
+        if (!msg.replay && (msg.data.level === "high" || msg.data.level === "critical"))
+          beepAlert(msg.data.level);   // 声音只响实时帧（补放 replay 标记见 server gen()）
+      }
       else if (msg.type === "alert_status") renderReview(msg.data.alert_id, msg.data);
     } catch (e) { /* 忽略坏帧 */ }
   };

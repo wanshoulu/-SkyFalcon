@@ -79,19 +79,48 @@
     overflow: hidden;
     box-shadow: var(--shadow);
   }
-  aside h2 {
-    font-size: .8125rem;
-    font-weight: 600;
-    padding: .5rem .75rem;
+  /* 右栏 Tab 化（G 决策闭环：ISA-101 分层显示——告警区与 OTA 诊断面板分离） */
+  .panel-tabs {
+    display: flex; align-items: stretch; flex: none;
     border-bottom: 1px solid var(--border);
-    color: var(--secondary);
-    flex: none;
   }
+  .panel-tabs .tab {
+    flex: 1; font: inherit; font-size: .8125rem; font-weight: 600;
+    padding: .5rem .5rem; background: none; border: none; cursor: pointer;
+    color: var(--secondary); border-bottom: 2px solid transparent;
+  }
+  .panel-tabs .tab:hover { color: var(--text); }
+  .panel-tabs .tab.active { color: var(--accent-hover); border-bottom-color: var(--accent); }
+  .panel-tabs .snd {
+    flex: none; width: 2.4rem; margin: .3rem .375rem; border-radius: .375rem;
+    border: 1px solid var(--border-strong); background: var(--bg);
+    cursor: pointer; color: var(--secondary); font-size: .75rem;
+  }
+  .panel-tabs .snd:hover { border-color: var(--accent); color: var(--accent-hover); }
+  .panel-tabs .snd.on { background: rgba(132,183,69,.15); color: var(--ok); border-color: var(--accent); }
   #alerts {
     flex: 1;
     overflow-y: auto;
     padding: .5rem .75rem;
     font-size: .75rem;
+  }
+  #ota-panel {
+    flex: 1;
+    overflow-y: auto;
+    padding: .5rem .75rem;
+    font-size: .75rem;
+  }
+  .ota-head { display: flex; align-items: center; gap: .375rem; margin-bottom: .375rem; }
+  .ota-head b { font-size: .875rem; }
+  .ota-row { color: var(--text); margin-bottom: .25rem; }
+  .ota-row.dim, .ota-sub { color: var(--secondary); font-size: .6875rem; }
+  .ota-sub { margin: .5rem 0 .25rem; border-top: 1px solid var(--border); padding-top: .5rem; }
+  .ota-ack { font-family: Consolas, monospace; font-size: .6875rem; color: var(--secondary); }
+  .ota-ack b { color: var(--ok); }
+  .ota-ack.bad b { color: var(--danger); }
+  .ota-reject {
+    margin: .25rem 0; padding: .25rem .375rem; border-radius: .375rem;
+    background: #fdecec; color: var(--danger); font-size: .6875rem;
   }
   .alert {
     padding: .375rem .5rem;
@@ -101,6 +130,12 @@
     border-left: 3px solid var(--warn);
   }
   .alert.high { background: #fdecec; border-left-color: var(--danger); }
+  /* 未复核高等级告警脉冲（ISA-18.2 未确认视觉强调；复核后 JS 摘除） */
+  .alert.pulse { animation: unacked-pulse 1.6s ease-in-out infinite; }
+  @keyframes unacked-pulse {
+    0%, 100% { background: #fdecec; }
+    50% { background: #f9d4d4; }
+  }
   .alert .meta { color: var(--secondary); font-size: .6875rem; margin-top: 2px; }
   .alert .advice { color: var(--text); font-size: .6875rem; margin-top: 2px; }
   /* 人在回路（M5 §9）：复核徽标 + 动作按钮 */
@@ -171,8 +206,13 @@
 </header>
 <div id="canvas-wrap"><canvas id="cv"></canvas></div>
 <aside>
-  <h2>威胁告警</h2>
+  <div class="panel-tabs">
+    <button type="button" class="tab active" id="tab-btn-alerts">威胁告警</button>
+    <button type="button" class="tab" id="tab-btn-ota">OTA 闭环</button>
+    <button type="button" class="snd" id="btn-audio" title="高等级告警声音提示（ISA-18.2 可听告警；默认关闭，值班环境礼仪）">🔔</button>
+  </div>
   <div id="alerts"><div style="color:var(--secondary);padding:12px">等待 SSE 事件流…</div></div>
+  <div id="ota-panel" hidden></div>
 </aside>
 <footer>
   <div class="metric"><div class="label">活动航迹</div><div class="value" id="m-tracks">0</div></div>
@@ -294,6 +334,102 @@ function refreshSituation() {
   }).catch(() => {});
 }
 
+/* OTA 闭环面板（G 决策闭环：M3 hard→寻优→OTA→ack 全链状态可视化；
+   数据源 /api/ota = OtaManager.snapshot，5s 轮询，503 = 未接入态） */
+function renderOta(s) {
+  const rows = [];
+  const enabledTag = s.enabled
+    ? '<span class="r-badge">寻优启用</span>'
+    : '<span class="r-badge warn">寻优禁用</span>';
+  const retrTag = s.retraining ? ' <span class="r-badge danger">寻优中…</span>' : '';
+  rows.push(`<div class="ota-head"><b>${esc(s.version_no)}</b> ${enabledTag}${retrTag}</div>`);
+  const d = s.deployed || {};
+  const dpts = [`σ=${esc(d.detect_sigma)}`, `min_area=${esc(d.min_area_px)}px`];
+  if (d.min_confirm_speed_px != null) dpts.push(`速度门=${esc(d.min_confirm_speed_px)}px/帧`);
+  rows.push(`<div class="ota-row">部署参数：${dpts.join(" · ")}</div>`);
+  rows.push(`<div class="ota-row">难例 <b>${esc(s.hard_count)}</b>/${esc(s.hard_min)}（满阈值触发一轮寻优）</div>`);
+  const lr = s.last_result;
+  if (lr) {
+    const bl = lr.baseline || {}, best = lr.best;
+    const gain = best ? `+${Number(best.gain_pp).toFixed(1)}pp` : "无合格增益";
+    rows.push(`<div class="ota-row">最近寻优：recall ${Number(bl.recall ?? 0).toFixed(2)}→`
+      + (best ? Number(best.metrics.recall).toFixed(2) : "—") + `（${gain}）`
+      + (lr.pushed ? ` · 已推送 <b>${esc(lr.pushed)}</b>` : " · 未推送（防抖）") + `</div>`);
+  }
+  if (s.last_reject)
+    rows.push(`<div class="ota-reject">拒收回滚：${esc(s.last_reject.model_version)}`
+      + ` ← 边缘实际运行 ${esc(s.last_reject.from_version)}（域外校验，契约 v1.4 不重试）</div>`);
+  const acks = s.acks || [];
+  rows.push(`<div class="ota-sub">边缘回执（最新在前，共 ${acks.length} 条）</div>`);
+  if (!acks.length) rows.push('<div class="ota-row dim">暂无回执</div>');
+  for (const a of acks.slice(-8).reverse()) {
+    const ok = a.applied !== false;
+    rows.push(`<div class="ota-ack${ok ? "" : " bad"}">`
+      + `${esc((a.recv_ts || "").slice(11, 19))} ${esc(a.model_version || "")} `
+      + `<b>${ok ? "✓已应用" : "✗拒收"}</b>`
+      + (a.from_version ? ` from ${esc(a.from_version)}` : "") + "</div>");
+  }
+  document.getElementById("ota-panel").innerHTML = rows.join("");
+}
+function refreshOta() {
+  fetch("/api/ota").then(r => {
+    if (r.status === 401) { location.replace("/login.html"); return null; }
+    if (r.status === 503) {   // 独立 board 实例 / SF_DATA_PREFIX 未配置
+      document.getElementById("ota-panel").innerHTML =
+        '<div class="ota-row dim">OTA 未接入（SF_DATA_PREFIX 未配置或独立 board 实例）</div>';
+      return null;
+    }
+    return r.json();
+  }).then(s => { if (s) renderOta(s); }).catch(() => {});
+}
+setInterval(refreshOta, 5000);
+refreshOta();
+
+/* 右栏 Tab 切换（G 决策闭环：告警 / OTA 闭环双面板） */
+function switchTab(which) {
+  document.getElementById("tab-btn-alerts").classList.toggle("active", which === "alerts");
+  document.getElementById("tab-btn-ota").classList.toggle("active", which === "ota");
+  document.getElementById("alerts").hidden = which !== "alerts";
+  const op = document.getElementById("ota-panel");
+  op.hidden = which !== "ota";
+  if (which === "ota") refreshOta();
+}
+document.getElementById("tab-btn-alerts").onclick = () => switchTab("alerts");
+document.getElementById("tab-btn-ota").onclick = () => switchTab("ota");
+
+/* 声音告警（ISA-18.2 可听告警+可消音）：默认关闭；首次开启即用户手势
+   创建 AudioContext（浏览器自动播放策略合规）。补放帧（msg.replay）
+   不响——多屏/断线重连只补状态不重复鸣响 */
+let audioOn = false, audioCtx = null;
+function toggleAudio() {
+  audioOn = !audioOn;
+  const b = document.getElementById("btn-audio");
+  b.textContent = audioOn ? "🔔" : "🔕";
+  b.title = audioOn ? "声音提示开启中（high/critical 实时告警鸣响）" : "高等级告警声音提示（默认关闭）";
+  b.classList.toggle("on", audioOn);
+  if (audioOn) {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === "suspended") audioCtx.resume();
+  }
+}
+document.getElementById("btn-audio").onclick = toggleAudio;
+function beepAlert(level) {
+  if (!audioOn || !audioCtx) return;
+  const f = level === "critical" ? 990 : 740;   // critical 更高音、三短；high 双短
+  const n = level === "critical" ? 3 : 2;
+  let t = audioCtx.currentTime;
+  for (let i = 0; i < n; i++) {
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = "sine"; o.frequency.value = f;
+    g.gain.setValueAtTime(0.0, t);
+    g.gain.linearRampToValueAtTime(0.12, t + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+    o.connect(g); g.connect(audioCtx.destination);
+    o.start(t); o.stop(t + 0.18);
+    t += 0.22;
+  }
+}
+
 const alertRows = new Map();   // alert_id → 行元素（供 alert_status 定位刷新）
 function addAlert(a, ts) {
   const box = document.getElementById("alerts");
@@ -301,6 +437,8 @@ function addAlert(a, ts) {
   const div = document.createElement("div");
   const aid = a.alert_id || "";
   div.className = "alert" + ((a.level === "high" || a.level === "critical") ? " high" : "");
+  /* 未复核高等级告警脉冲（ISA-18.2 未确认视觉强调；alert_status 到达后摘除） */
+  if ((a.level === "high" || a.level === "critical") && !a.review) div.classList.add("pulse");
   div.setAttribute("data-aid", aid);
   div.innerHTML = `<b>${esc(a.level)}</b> ${esc(a.track_id)} · ${esc(a.reason || "")}
     <div class="meta">${esc(aid)} · ${esc(ts || "")}</div>
@@ -322,6 +460,7 @@ function renderReview(aid, review) {
   const row = alertRows.get(aid);
   const line = row && row.querySelector ? row.querySelector(".review-line") : null;
   if (!line || !review || !review.status) return;
+  row.classList.remove("pulse");   // 已有复核结论 → 停未确认脉冲（ISA-18.2 确认后稳态）
   const cls = { ack: "r-badge", dismiss: "r-badge warn", escalate: "r-badge danger" }[review.status] || "r-badge";
   let html = `<span class="${cls}">${REVIEW_LABELS[review.status] || esc(review.status)} · ${esc(review.by)} · ${esc((review.ts || "").slice(11, 19))}</span>`;
   if (review.status === "escalate") {
@@ -395,6 +534,8 @@ function connectSSE() {
         if (i >= 0) tracks[i] = d; else tracks.push(d);
       } else if (msg.type === "alert") {
         addAlert(msg.data, msg.ts);
+        if (!msg.replay && (msg.data.level === "high" || msg.data.level === "critical"))
+          beepAlert(msg.data.level);   // 声音只响实时帧（补放 replay 标记见 server gen()）
       } else if (msg.type === "alert_status") {  // 人在回路多屏同步（M5 §9）
         renderReview(msg.data.alert_id, msg.data);
       }

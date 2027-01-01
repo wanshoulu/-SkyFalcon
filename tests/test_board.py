@@ -261,6 +261,47 @@ def test_static_2d_page_geofence_guard(client: TestClient) -> None:
     assert flat.index("const sx = W / 1920") < flat.index("ctx.arc(core[0] * sx")
 
 
+def test_static_2d_page_ota_panel_guard(client: TestClient) -> None:
+    """G 决策闭环守卫（2D 值班操作台）：OTA 面板 + 声音告警 + 未复核脉冲。
+
+    - 右栏 Tab 化（ISA-101 分层显示），OTA 状态消费 /api/ota（5s 轮询
+      + 503 未接入态）——M3 hard→寻优→OTA→ack 闭环首次前端可见；
+    - 声音告警（ISA-18.2 可听告警+可消音）：默认关、手势解锁
+      AudioContext、补放帧（msg.replay）不响；
+    - 未复核 high/critical 脉冲（unacked-pulse），复核后停。
+    """
+    r = client.get("/")
+    flat = r.text.replace("\r\n", "\n")
+    # Tab 结构与双面板
+    assert 'id="tab-btn-alerts"' in flat and 'id="tab-btn-ota"' in flat
+    assert 'id="ota-panel"' in flat and "switchTab" in flat
+    # OTA 面板数据源与未接入态
+    assert 'fetch("/api/ota")' in flat
+    assert "r.status === 503" in flat              # 未接入态不崩面板
+    assert "renderOta" in flat
+    for key in ("version_no", "deployed", "hard_count", "hard_min",
+                "last_result", "last_reject", "acks", "retraining", "enabled"):
+        assert key in flat, f"OTA 面板漏渲染字段 {key}"
+    # 声音告警：开关 + beep + 只响实时帧
+    assert 'id="btn-audio"' in flat and "toggleAudio" in flat
+    assert "beepAlert" in flat and "AudioContext" in flat
+    assert "!msg.replay && (msg.data.level === \"high\"" in flat  # 声音只响实时帧
+    # 未复核脉冲：class 挂载与复核后摘除（ISA-18.2 确认后稳态）
+    assert 'classList.add("pulse")' in flat
+    assert 'classList.remove("pulse")' in flat
+    assert "unacked-pulse" in flat
+
+
+def test_static_3d_page_audio_guard(client: TestClient) -> None:
+    """G 决策闭环守卫（3D 值守一致性）：声音告警与 2D 同款——值班员
+    切到三维视图不聋（断线重连补放不重复鸣响）。"""
+    r = client.get("/3d.html")
+    flat = r.text.replace("\r\n", "\n")
+    assert 'id="btn-audio"' in flat and "toggleAudio" in flat
+    assert "beepAlert" in flat and "AudioContext" in flat
+    assert "!msg.replay && (msg.data.level === \"high\"" in flat  # 声音只响实时帧
+
+
 def test_situation_empty(client: TestClient) -> None:
     r = client.get("/api/situation")
     assert r.status_code == 200
@@ -390,6 +431,8 @@ def test_sse_stream_delivers_track_and_alert() -> None:
             if s.startswith("data: "):
                 msg = json.loads(s[6:])
                 got[msg["type"]] = True
+                # 实时帧不得带 replay 标记（G 决策闭环：声音告警只响实时帧）
+                assert "replay" not in msg, f"实时帧误带 replay: {msg}"
                 if len(got) >= 2:
                     break
         assert got.get("track"), f"SSE 缺 track: {got}"
@@ -476,6 +519,9 @@ def test_sse_replays_ring_buffer_to_new_connection() -> None:
                 if first_type is None:
                     first_type = msg["type"]  # 首帧必为补放（无实时消息）
                 got[msg["type"]] = True
+                # 补放帧必须带 replay 标记（G 决策闭环：前端声音告警
+                # 据此静默——多屏/断线重连只补状态不重复鸣响）
+                assert msg.get("replay") is True, f"补放帧缺 replay 标记: {msg}"
                 if len(got) >= 2:
                     break
         assert first_type == "track", f"首帧非补放 track: {first_type}"

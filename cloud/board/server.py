@@ -287,7 +287,13 @@ def create_app() -> FastAPI:
         async def gen():
             try:
                 for _recv_wall, msg in backlog:
-                    yield f"data: {json.dumps(msg, ensure_ascii=False)}\n\n"
+                    # 补放帧打 replay 标记（board 内部 SSE 协议向后兼容扩展）：
+                    # 前端区分「实时到达」与「重连补放」——声音告警只响实时
+                    # 帧（多屏/断线重连场景防重复鸣响）；消费端不读未知
+                    # 字段不受影响（track/alert/alert_status 均按 type 分派）。
+                    yield ("data: "
+                           + json.dumps(dict(msg, replay=True),
+                                        ensure_ascii=False) + "\n\n")
                 while True:
                     try:
                         msg = await asyncio.wait_for(q.get(), timeout=15.0)
