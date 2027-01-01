@@ -292,6 +292,30 @@ M5 第三项落地，业界四基准对齐（DoD Directive 3000.09 自主性分�
 徽标+动作按钮+移交包 dialog 多屏同步。守卫测试 10 新增（状态机/审计/
 快照/黑名单组合/鉴权 401/SSE 广播），181 全绿，ruff 清洁。
 
+**全链路审计 v1「证据帧 + 规则版本」（2027-01-01，commit 7539a56）**：
+M5 第四项落地，M5 四项全链交付。业界三基准对齐（EU AI Act Art.12/19
+高风险 AI 事件自动记录 + ≥6 个月留存 / Buckler 审计轨迹四要素：输入
+快照+输出+来源版本+人工动作 / NIST SP 800-92·FedRAMP AU-3 审计记录
+完整要素）。①**契约 v1.6**（非破坏，docs-first）：alert data 增补可选
+`ruleset` 规则版本标识（`threat-v2.1`，与 `assess.py` `RULESET_VERSION`
+同步）——建议消息自证「按哪个版本规则算出」，项目先例对称（ota/
+ota_ack 已有 model_version 版本审计链）；②**系统侧审计**
+`cloud/threat/audit.py` 新模块：每条发布的 alert 落 append-only
+`data/alert-audit.jsonl`（`SF_ALERT_LOG` 可覆盖）：输出（level/advice/
+axis_kind）+ 来源（ruleset + 判据参数快照 params——env 覆盖后实际
+生效值）+ 证据帧（evidence：state/geo/u_m/hits/quality/sensor_ids
+发布时刻定格）；③**闭环**：alert-audit（证据帧→建议）+ hitl-audit
+（人工决策）按 alert_id 关联 → 全链回放；board 内存窗口滚动 100 条 +
+重启复位——持久真值在 JSONL；④**审计先行于发布**（写盘失败即整体
+失败，HITL 审计先行原则延伸）。守卫测试 8 新增（JSONL 往返/append-only/
+参数快照反映覆盖/3D u 证据/写盘失败传导/payload 自证版本 + 契约类型
+检查 + 向后兼容），189 全绿，ruff 清洁。工程卫生两补丁（同日）：①
+e2e 审计隔离（`tests/conftest.py` 将 `SF_ALERT_LOG/SF_HITL_LOG` 默认
+指向 `data/tmp/e2e-*.jsonl`，测试告警不再污染演示数据）；②
+`deploy/remote_dev.sh` stop 增 TERM→5s→KILL 兜底——远端事故教训
+（asyncio 卡死进程 TERM 杀不死 → 残留占 8308 假性升级 + broker 半死
+路由，需整栈干净重启才能恢复）。
+
 - 威胁分级完善（运动学+行为模式+场地价值）；
 - 反制建议生成（可解释规则 → RL 仿真辅助，参考调研中残差 PPO 方向）；
 - 人在回路工作流 v2（EU AI Act Art.14(5) 双人复核候选；board 重启状态

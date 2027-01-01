@@ -91,9 +91,23 @@ start() {
 stop() {
     for name in feed cloud broker; do
         if alive "$PID/$name.pid"; then
-            pkill -TERM -P "$(cat "$PID/$name.pid")" 2>/dev/null  # 先杀子进程
-            kill -TERM "$(cat "$PID/$name.pid")" 2>/dev/null
-            echo "[stop] $name pid=$(cat "$PID/$name.pid")"
+            pid=$(cat "$PID/$name.pid")
+            pkill -TERM -P "$pid" 2>/dev/null  # 先杀子进程
+            kill -TERM "$pid" 2>/dev/null
+            i=0
+            while alive "$PID/$name.pid" && [ $i -lt 5 ]; do
+                sleep 1; i=$((i + 1))
+            done
+            if alive "$PID/$name.pid"; then
+                # 2027-01-01 远端事故：asyncio 卡死的 cloud 进程 TERM 杀不
+                # 死 → 残留占 8308（假性升级）且拖垮 broker 路由 → KILL 兜底
+                pkill -KILL -P "$pid" 2>/dev/null
+                kill -KILL "$pid" 2>/dev/null
+                sleep 1
+                echo "[stop] $name pid=$pid TERM 无效，已 KILL 强杀"
+            else
+                echo "[stop] $name pid=$pid"
+            fi
         else
             echo "[skip] $name 未运行"
         fi
