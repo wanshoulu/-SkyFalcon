@@ -23,9 +23,30 @@ alive() {  # alive <pidfile>
 }
 
 spawn() {  # spawn <name> <cmd...>  —— nohup 后台 + 记 pid
-    nohup "$@" >> "$LOG/$1.log" 2>&1 &
-    echo $! > "$PID/$1.pid"
-    echo "[start] $1 pid=$(cat "$PID/$1.pid")"
+    local name=$1; shift
+    nohup "$@" >> "$LOG/$name.log" 2>&1 &
+    echo $! > "$PID/$name.pid"
+    echo "[start] $name pid=$(cat "$PID/$name.pid")"
+}
+
+wait_tcp() {  # wait_tcp <port> [timeout_s] —— 端口就绪轮询（/dev/tcp）
+    local port=$1 t=${2:-10} i=0
+    while [ $i -lt $((t * 10)) ]; do
+        if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
+            exec 3>&- 3<&-; return 0
+        fi
+        sleep 0.1; i=$((i + 1))
+    done
+    return 1
+}
+
+wait_http() {  # wait_http <url> [timeout_s] —— HTTP 就绪轮询
+    local url=$1 t=${2:-15} i=0
+    while [ $i -lt $((t * 10)) ]; do
+        if curl -s -m 2 "$url" >/dev/null 2>&1; then return 0; fi
+        sleep 0.1; i=$((i + 1))
+    done
+    return 1
 }
 
 start() {
@@ -34,16 +55,17 @@ start() {
         echo "[skip] broker 已在运行 pid=$(cat "$PID/broker.pid")"
     else
         spawn broker "$PY" tools/broker_standalone.py "$BROKER_PORT"
+        wait_tcp "$BROKER_PORT" || { echo "[fail] broker 端口 $BROKER_PORT 未就绪（看 $LOG/broker.log）"; exit 1; }
     fi
-    sleep 1
     if alive "$PID/cloud.pid"; then
         echo "[skip] cloud 已在运行 pid=$(cat "$PID/cloud.pid")"
     else
         export SF_BROKER_PORT=$BROKER_PORT SF_BOARD_PORT=$BOARD_PORT
         export SF_REPLAY_SPEED=$SPEED SF_AUTH=off SF_OTA_HARD_MIN=999
         spawn cloud "$PY" -m cloud.main
+        wait_http "http://127.0.0.1:$BOARD_PORT/api/health" \
+            || { echo "[fail] cloud 健康检查未过（看 $LOG/cloud.log）"; exit 1; }
     fi
-    sleep 2
     if alive "$PID/feed.pid"; then
         echo "[skip] feed 已在运行 pid=$(cat "$PID/feed.pid")"
     else
