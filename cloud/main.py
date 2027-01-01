@@ -27,10 +27,10 @@ from cloud.fusion.stereo import STEREO_RIG, StereoFusion
 from cloud.fusion.stereo import track_payload as stereo_payload
 from cloud.ota_manager import OtaManager
 from cloud.threat.assess import (
-    ADVICE_TEMPLATES,
     FORBIDDEN_ADVICE_KEYWORDS,
     ThreatAssessor,
     ThreatLevel,
+    advice_for,
 )
 
 # 场地约定（threat-assessment.md §2 + fusion.md §10 标定）：
@@ -110,9 +110,14 @@ def _track_payload(t: FusedTrack, last_update_iso: str) -> dict[str, Any]:
 
 
 def _alert_payload(tid: str, level: ThreatLevel, detail: str,
-                   reason: str = "intrusion-geofence") -> dict[str, Any]:
-    """契约 §5 data payload。合规红线：advice 只文本、payload 恒 null。"""
-    advice = ADVICE_TEMPLATES[level]
+                   reason: str = "intrusion-geofence",
+                   axis_kind: str | None = None) -> dict[str, Any]:
+    """契约 §5 data payload。合规红线：advice 只文本、payload 恒 null。
+
+    M5 反制建议 v1：advice_for 按主触发轴细化文案（approach/loiter/
+    low-alt → 场景化「请求何种人工动作」；距离/速度主轴 → M1 固定模板）。
+    """
+    advice = advice_for(level, axis_kind)
     assert not any(kw in advice for kw in FORBIDDEN_ADVICE_KEYWORDS)
     return {
         "alert_id": "",  # 调用方补
@@ -276,7 +281,8 @@ async def run(host: str = "127.0.0.1", port: int = 1883,
                     detail = (f"级别 {prev.value}→{level.value}, "
                               f"速度 {speed:.0f}px/s, hits {t.hits}"
                               f"; {axis}{rf_extra}")
-                    payload = _alert_payload(t.track_id, level, detail, reason)
+                    payload = _alert_payload(t.track_id, level, detail, reason,
+                                              assessor.axis_kind.get(t.track_id))
                     payload["alert_id"] = f"A{_now_iso()[:10].replace('-', '')}-{alert_seq:04d}"
                     ts = _now_iso()
                     bus.publish_alert(payload, ts)

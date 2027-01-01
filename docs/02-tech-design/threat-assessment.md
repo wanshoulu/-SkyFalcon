@@ -34,6 +34,16 @@
 Directionality"——接近方向性（速度在「指向保护资产」方向的投影）为核心判据；
 v1 纯速度大小分档（无方向）高估横穿/远离目标。
 
+### 轴 C：低空（v2.1，仅 3D 轨）
+
+| 条件 | 等级 |
+|---|---|
+| StereoTrack.u（相对站点高度）< 50m | 至少 medium |
+
+低空飞行 = 隐蔽突防特征（雷达低空盲区 / 接近投送高度），业界对齐同篇
+w_Δh（高度差）判据。2D 轨（FusedTrack）无 u 字段，经 `getattr` 跳过本轴
+（不参与不降级）。
+
 ### 触发与去抖
 
 - 分级变化（含首次创建）→ 发一条 alert（level 字段为新等级，reason 标注触发轴）；
@@ -60,11 +70,18 @@ v1 纯速度大小分档（无方向）高估横穿/远离目标。
 | CLOSURE_SPEED | speed_high_px 同值 | 闭合速度阈值（px/s） |
 | LOITER_SPEED / LOITER_T | 15px/s / 10s | 徘徊判定（v2） |
 | LOITER_RADIUS | 40px | 徘徊位置漂移半径（v2） |
+| LOW_ALT_M | 50m | 低空判据阈值，stereo 3D 轨（v2.1） |
 | DERANK_DELAY | 3s | 降级确认延迟 |
 
 v2（M5 任务链）补记：触发轴标注（距离/接近/徘徊进 `reason_detail`）；
 评估器 per-track 状态防泄漏（`prune`，同 main.py last_levels 模式）。
-后置拍板项：3D 高度轴（stereo 轨 u，业界 w_Δh 判据）、保护核心价值分级。
+后置拍板项：保护核心价值分级（core_points 加权，改动面大）。
+
+v2.1（M5 任务链）补记：低空轴（轴 C，`LOW_ALT_M=50m`，stereo 3D 轨）；
+反制建议 v1 `advice_for(level, axis_kind)`——主触发轴（approach >
+loiter > low-alt > speed > distance）场景化建议文案，仍为纯文本
+（合规红线不变：`advice_payload` 恒 null，M1 契约约束保持）；RL 仿真
+辅助为 v2 后置方向。
 
 ## 5. 失效模式
 

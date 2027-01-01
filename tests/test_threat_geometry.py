@@ -16,15 +16,24 @@ sys.path.insert(0, ROOT)
 
 from cloud.main import CORE_POINTS, VIEW_RADIUS, build_assessor  # noqa: E402
 from cloud.threat.assess import (  # noqa: E402
+    ADVICE_TEMPLATES,
     DIST_CRITICAL,
+    FORBIDDEN_ADVICE_KEYWORDS,
     ThreatAssessor,
     ThreatLevel,
+    advice_for,
 )
 
 
 class _T:  # 最小航迹桩（assess 只读 x/y/vx/vy/track_id）
     def __init__(self, x, y, vx=0.0, vy=0.0, tid="T1"):
         self.x, self.y, self.vx, self.vy, self.track_id = x, y, vx, vy, tid
+
+
+class _T3D(_T):  # stereo 3D 轨桩：额外带 u（相对站点高度，米）
+    def __init__(self, x, y, vx=0.0, vy=0.0, tid="S1", u=None):
+        super().__init__(x, y, vx, vy, tid)
+        self.u = u
 
 
 def test_view_radius_is_required_not_defaulted():
@@ -150,3 +159,50 @@ def test_prune_dead_tracks():
     assert set(a._state) == {"P2"}
     assert set(a.axis_reason) == {"P2"}
     assert set(a._loiter) == {"P2"}
+    assert set(a.axis_kind) == {"P2"}
+
+
+def test_low_altitude_axis():
+    """低空轴（v2.1）：3D 轨 u < 50m → 至少 medium；2D 轨无 u 不参与。"""
+    a = ThreatAssessor(core_points=[(960, 540)], view_radius=1100.0)
+    # 远场（距离轴 low）+ 低空 30m → medium，axis_reason 标注「低空」
+    assert a.assess(_T3D(960, 1250, tid="S1", u=30.0)) == ThreatLevel.MEDIUM
+    assert "低空" in a.axis_reason["S1"]
+    assert a.axis_kind["S1"] == "low-alt"
+    # 同位置高空 100m → 不触发
+    assert a.assess(_T3D(960, 1250, tid="S2", u=100.0)) == ThreatLevel.LOW
+    # 2D 轨无 u（FusedTrack 接口）→ 回归守卫：不受低空轴影响
+    assert a.assess(_T(960, 1250, tid="S3")) == ThreatLevel.LOW
+    # 低空 + 朝核心高速：主轴 approach（逼近优先于低空），等级取大 high
+    t = _T3D(960, 1250, vy=-95, tid="S4", u=30.0)
+    assert a.assess(t) == ThreatLevel.HIGH
+    assert a.axis_kind["S4"] == "approach"
+    # 阈值可参数化（au410 等低空标准收紧场景）
+    b = ThreatAssessor(core_points=[(960, 540)], view_radius=1100.0,
+                       low_alt_m=20.0)
+    assert b.assess(_T3D(960, 1250, tid="S5", u=30.0)) == ThreatLevel.LOW
+
+
+def test_advice_for_compliance_and_scenarios():
+    """M5 反制建议 v1：轴感知文案合规守卫 + 场景化断言。
+
+    合规红线（risk-register R01）：建议只描述人工/授权动作，永不产
+    执行指令（黑名单关键词）；payload 语义不在此测（_alert_payload 断言）。
+    """
+    # 全部组合（轴 × 级别）非空且不踩执行指令黑名单
+    for kind in (None, "approach", "loiter", "low-alt", "speed", "distance"):
+        for lv in ThreatLevel:
+            text = advice_for(lv, kind)
+            assert text, f"empty advice: {kind}/{lv}"
+            assert not any(kw in text for kw in FORBIDDEN_ADVICE_KEYWORDS), (
+                f"forbidden kw in advice ({kind}/{lv}): {text}")
+    # 场景化：主轴文案区别于 M1 固定模板，且描述正确的人工动作
+    assert "逼近" in advice_for(ThreatLevel.HIGH, "approach")
+    assert "安保值班" in advice_for(ThreatLevel.HIGH, "approach")
+    assert "徘徊" in advice_for(ThreatLevel.MEDIUM, "loiter")
+    assert "低空" in advice_for(ThreatLevel.MEDIUM, "low-alt")
+    assert "授权处置机构" in advice_for(ThreatLevel.CRITICAL, "approach")
+    # 距离/速度主轴与未知轴 → M1 固定模板（口径不变）
+    assert advice_for(ThreatLevel.HIGH, None) == ADVICE_TEMPLATES[ThreatLevel.HIGH]
+    assert advice_for(ThreatLevel.HIGH, "distance") == ADVICE_TEMPLATES[ThreatLevel.HIGH]
+    assert advice_for(ThreatLevel.LOW, "approach") == ADVICE_TEMPLATES[ThreatLevel.LOW]
