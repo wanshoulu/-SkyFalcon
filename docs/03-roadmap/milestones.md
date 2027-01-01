@@ -273,7 +273,27 @@ assert 在 `_alert_payload` 管线上自动守卫新文案）；RL 仿真辅助�
 列计——函数内嵌 dict 的 12 缩进 + 22 列枚举键前缀直接顶爆 100 列，
 文案表提为模块级常量（4 缩进）解决，语义零损失**。
 
+**人在回路工作流 v1「告警复核 + 升级移交」（2027-01-01，commit 2832b9a）**：
+M5 第三项落地，业界四基准对齐（DoD Directive 3000.09 自主性分级「人批准
+型」/ EU AI Act Art.14 人工监督可覆盖改判 / ICAO 机场无人机侵扰分级响应
++ 升级阈值 / ISA-18.2·IEC 62682 GB/T 41261 ACKED 告警状态机）。①**链路
+选型**：board 进程内 API + SSE 广播——board 与 cloud 同进程（`app.state
+注入即证`），MQTT 往返零收益；**契约 v1 零改动**（主题/alert schema/
+`advice_payload` 恒 null 全保持），`alert_status` 为 board 内部 SSE 协议；
+②**状态机**：待复核 → ack（已复核）/dismiss（误报改判，可互相修正，
+审计全留痕）→ escalate（升级移交，终态）；③**移交包**：escalate 快照
+航迹证据（决策证据定格非实时态）→ 确定性纯文本（告警+快照+系统建议+
+免责），值班员**线下**转交授权机构——授权/执行永远在系统外（AGENTS.md
+§0 红线落地形态）；④**审计**：append-only JSONL `data/hitl-audit.jsonl`
+每动作一行（ts/user/alert_id/level/action/note+snapshot），审计先行于
+内存变更（失败即整体失败）；⑤**合规守卫**：移交包过
+`FORBIDDEN_ADVICE_KEYWORDS` 运行时 assert（risk-register R01 新增细则
+第 3 条）+ 全组合级别×主轴测试扫描双保险。前端两页（2D/3D）告警行
+徽标+动作按钮+移交包 dialog 多屏同步。守卫测试 10 新增（状态机/审计/
+快照/黑名单组合/鉴权 401/SSE 广播），181 全绿，ruff 清洁。
+
 - 威胁分级完善（运动学+行为模式+场地价值）；
 - 反制建议生成（可解释规则 → RL 仿真辅助，参考调研中残差 PPO 方向）；
-- 人在回路工作流（审批-授权-执行分离，执行侧永远只是接口）；
+- 人在回路工作流 v2（EU AI Act Art.14(5) 双人复核候选；board 重启状态
+  复位→审计回放重建；OTA 误报容差环回捞 dismiss 决策数据）；
 - 全链路审计（每条建议可追溯到证据帧与规则版本）。
