@@ -164,6 +164,37 @@
   }
   .alert.high { background: #fdecec; border-left-color: var(--danger); }
   .alert .meta { color: var(--secondary); font-size: .6875rem; margin-top: 2px; }
+  .alert .advice { color: var(--text); font-size: .6875rem; margin-top: 2px; }
+  /* 人在回路（M5 §9）：复核徽标 + 动作按钮（与 2D 版同款） */
+  .review-line { display: flex; align-items: center; gap: .375rem; margin-top: 4px; flex-wrap: wrap; }
+  .r-badge { font-size: .625rem; padding: 1px 6px; border-radius: .25rem; background: rgba(132,183,69,.15); color: var(--ok); }
+  .r-badge.warn { background: rgba(224,168,0,.15); color: var(--warn); }
+  .r-badge.danger { background: #fdecec; color: var(--danger); }
+  .rbtn {
+    font-size: .625rem; padding: 1px 8px; border-radius: .25rem; cursor: pointer;
+    border: 1px solid var(--border-strong); background: var(--bg);
+    color: var(--text); line-height: 1.4;
+  }
+  .rbtn:hover { border-color: var(--accent); color: var(--accent-hover); }
+  .rbtn.danger { border-color: var(--danger); color: var(--danger); }
+  .rbtn.danger:hover { background: #fdecec; }
+  #pkg-dialog {
+    border: 1px solid var(--border); border-radius: .5rem; padding: 1rem;
+    max-width: 34rem; width: 90%; box-shadow: var(--shadow);
+  }
+  #pkg-dialog::backdrop { background: rgba(24,24,27,.35); }
+  #pkg-dialog h3 { font-size: .875rem; margin: 0 0 .5rem; }
+  #pkg-text {
+    white-space: pre-wrap; font-family: Consolas, monospace; font-size: .6875rem;
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: .375rem; padding: .5rem; max-height: 50vh; overflow: auto;
+    user-select: text;
+  }
+  .pkg-actions { display: flex; gap: .5rem; justify-content: flex-end; margin-top: .75rem; }
+  .pkg-actions button {
+    font-size: .75rem; padding: .25rem .75rem; border-radius: .375rem; cursor: pointer;
+    border: 1px solid var(--border-strong); background: var(--bg); color: var(--text);
+  }
   footer {
     grid-column: 1 / 3;
     background: var(--panel);
@@ -658,7 +689,8 @@ function refreshSituation() {
   }).catch(() => {});
 }
 
-function addAlert(a) {
+const alertRows = new Map();   // alert_id → 行元素（供 alert_status 定位刷新）
+function addAlert(a, ts) {
   if (a.alert_id) {
     if (seenAlertIds.has(a.alert_id)) return;  // 补放重放：已渲染过
     seenAlertIds.add(a.alert_id);
@@ -668,11 +700,77 @@ function addAlert(a) {
   const box = document.getElementById("alerts");
   if (box.firstChild && box.firstChild.style && box.firstChild.style.color) box.innerHTML = "";
   const div = document.createElement("div");
+  const aid = a.alert_id || "";
   div.className = "alert" + ((a.level === "high" || a.level === "critical") ? " high" : "");
+  div.setAttribute("data-aid", aid);
   div.innerHTML = `<b>${esc(a.level)}</b> ${esc(a.track_id)} · ${esc(a.reason || "")}
-    <div class="meta">${esc(a.ts || "")}</div>`;
+    <div class="meta">${esc(aid)} · ${esc(ts || "")}</div>
+    ${a.advice ? `<div class="advice">${esc(a.advice)}</div>` : ""}
+    <div class="review-line"></div>`;
+  if (aid) { alertRows.set(aid, div); renderReview(aid, a.review); }
   box.prepend(div);
-  while (box.children.length > 20) box.removeChild(box.lastChild);
+  while (box.children.length > 20) {
+    const gone = box.lastChild;
+    const gid = gone.getAttribute && gone.getAttribute("data-aid");
+    if (gid) alertRows.delete(gid);
+    box.removeChild(gone);
+  }
+}
+
+/* 人在回路（M5 §9）：徽标 + 动作按钮渲染（与 2D 版同款逻辑） */
+const REVIEW_LABELS = { ack: "已复核", dismiss: "误报", escalate: "已升级移交" };
+function renderReview(aid, review) {
+  const row = alertRows.get(aid);
+  const line = row && row.querySelector ? row.querySelector(".review-line") : null;
+  if (!line || !review || !review.status) return;
+  const cls = { ack: "r-badge", dismiss: "r-badge warn", escalate: "r-badge danger" }[review.status] || "r-badge";
+  let html = `<span class="${cls}">${REVIEW_LABELS[review.status] || esc(review.status)} · ${esc(review.by)} · ${esc((review.ts || "").slice(11, 19))}</span>`;
+  if (review.status === "escalate") {
+    html += `<button class="rbtn" onclick="showPkg('${esc(aid)}')">移交包</button>`;
+  } else {
+    if (review.status !== "ack") html += `<button class="rbtn" onclick="hitlAct('${esc(aid)}','ack')">确认复核</button>`;
+    if (review.status !== "dismiss") html += `<button class="rbtn" onclick="hitlAct('${esc(aid)}','dismiss')">判误报</button>`;
+    html += `<button class="rbtn danger" onclick="hitlAct('${esc(aid)}','escalate')">升级移交</button>`;
+  }
+  line.innerHTML = html;
+}
+function hitlAct(aid, action) {
+  fetch(`/api/alerts/${encodeURIComponent(aid)}/action`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action })
+  }).then(r => {
+    if (r.status === 401) { location.replace("/login.html"); return null; }
+    return r.json().then(j => ({ ok: r.ok, j }));
+  }).then(x => {
+    if (!x) return;
+    if (x.ok) renderReview(aid, x.j.review);
+    else alert(x.j.detail || "操作失败");
+  }).catch(() => {});
+}
+function showPkg(aid) {
+  fetch(`/api/alerts/${encodeURIComponent(aid)}/package`)
+    .then(r => {
+      if (r.status === 401) { location.replace("/login.html"); return null; }
+      return r.text();
+    }).then(t => {
+      if (t == null) return;
+      document.getElementById("pkg-text").textContent = t;
+      document.getElementById("pkg-dialog").showModal();
+    }).catch(() => {});
+}
+function copyPkg() {
+  const pre = document.getElementById("pkg-text");
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(pre.textContent);
+  } else {  // http 非安全上下文降级：选中全文，Ctrl+C 复制
+    const range = document.createRange();
+    range.selectNodeContents(pre);
+    const sel = getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    document.execCommand("copy");
+  }
 }
 function esc(s) {
   return String(s == null ? "" : s).replace(/[&<>"']/g,
@@ -697,7 +795,8 @@ function connectSSE() {
     try {
       const msg = JSON.parse(ev.data);
       if (msg.type === "track") ingestTrack(msg.data);
-      else if (msg.type === "alert") addAlert(msg.data);
+      else if (msg.type === "alert") addAlert(msg.data, msg.ts);
+      else if (msg.type === "alert_status") renderReview(msg.data.alert_id, msg.data);
     } catch (e) { /* 忽略坏帧 */ }
   };
 }
@@ -737,5 +836,13 @@ fetch("/api/session").then(r => {
   if (s) document.getElementById("user-badge").textContent = "👤 " + (s.user || "");
 }).catch(() => {});
 </script>
+<dialog id="pkg-dialog">
+  <h3>授权机构移交包</h3>
+  <pre id="pkg-text"></pre>
+  <div class="pkg-actions">
+    <button type="button" onclick="copyPkg()">复制全文</button>
+    <button type="button" onclick="document.getElementById('pkg-dialog').close()">关闭</button>
+  </div>
+</dialog>
 </body>
 </html>

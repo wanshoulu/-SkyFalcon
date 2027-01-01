@@ -21,7 +21,8 @@
 
 1. 代码评审关键词黑名单：jammer、干扰器、spoof、GPS 诱骗、kinetic kill、laser payload 等出现在**实现代码**即拒收（出现在文档「不做」声明中允许）。
 2. `advice` 字段永不含频率、功率、坐标下发指令；`advice_payload` 结构化建议仅描述「建议向授权机构请求何种支援」，不含执行参数。
-3. 演示/宣传材料不出现「一键反制」类话术。
+3. **移交包（M5 人在回路 escalate 产物，board.md §9）与 advice 同口径**：纯文本证据汇总，不含执行参数；`FORBIDDEN_ADVICE_KEYWORDS` 黑名单运行时 assert（`cloud/board/hitl.py`）+ 测试双保险（tests/test_board_hitl.py 全组合扫描）。
+4. 演示/宣传材料不出现「一键反制」类话术。
 
 ## 触发器（何时更新本簿）
 

@@ -17,9 +17,14 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import (
+    FileResponse,
+    PlainTextResponse,
+    RedirectResponse,
+    StreamingResponse,
+)
 
-from cloud.board import auth
+from cloud.board import auth, hitl
 
 RING_BUFFER_SECONDS = 30  # 新连接补放历史窗口（board.md §4）
 STALE_FADE_S = 2.0        # last_update 超时淡化
@@ -102,6 +107,26 @@ def create_app() -> FastAPI:
             user = "anonymous"
         return {"user": user, "auth_enabled": auth_enabled}
 
+    def _history_push(msg: dict[str, Any]) -> None:
+        """环形窗口维护（board.md §4，需持 lock 调用）。
+
+        ingest 与人在回路状态消息（§9）共用：入 history 即可被新连接
+        30s 窗口补放——多屏断线重连后状态一致。
+        """
+        now_wall = time.monotonic()
+        state["history"].append((now_wall, msg))
+        while (state["history"]
+               and now_wall - state["history"][0][0] > RING_BUFFER_SECONDS):
+            state["history"].popleft()
+
+    def _fanout(msg: dict[str, Any]) -> None:
+        """SSE 订阅者广播（锁外调用：subs 列表快照，put_nowait 不阻塞）。"""
+        for q in list(state["subs"]):
+            try:
+                q.put_nowait(msg)
+            except asyncio.QueueFull:
+                pass  # 慢消费者丢帧（大屏语义允许）
+
     async def ingest(msg: dict[str, Any], lag_ms: float) -> None:
         """云端主循环调用：消息入大屏。
 
@@ -125,21 +150,11 @@ def create_app() -> FastAPI:
             elif msg["type"] == "alert":
                 state["alerts"].append(msg["data"])
                 state["alert_total"] += 1
-            # 环形窗口维护（board.md §4）：ingest 即入 history，窗口外
-            # （>RING_BUFFER_SECONDS）旧帧 popleft——有界，长跑不涨
-            now_wall = time.monotonic()
-            state["history"].append((now_wall, msg))
-            while (state["history"]
-                   and now_wall - state["history"][0][0] > RING_BUFFER_SECONDS):
-                state["history"].popleft()
+            _history_push(msg)
             state["lag_samples"].append(lag_ms)
             if len(state["lag_samples"]) > 600:
                 state["lag_samples"].pop(0)
-        for q in list(state["subs"]):
-            try:
-                q.put_nowait(msg)
-            except asyncio.QueueFull:
-                pass  # 慢消费者丢帧（大屏语义允许）
+        _fanout(msg)
 
     app.state.ingest = ingest
     app.state.get_stats = lambda: build_stats(state["lag_samples"])
@@ -187,6 +202,60 @@ def create_app() -> FastAPI:
         require_user(request)
         async with lock:
             return list(state["alerts"])[-20:]
+
+    # ── 人在回路（M5，board.md §9）──────────────────────
+    @app.post("/api/alerts/{alert_id}/action")
+    async def alert_action(alert_id: str, body: dict[str, str],
+                           request: Request) -> dict[str, Any]:
+        """值班员复核动作（审批链第一环；授权/执行永远在系统外）。
+
+        状态机：待复核 → ack/dismiss（可互相改判，审计全留痕）→
+        escalate（终态）。审计先行于内存变更（失败即整体失败，不留
+        未审计状态）；单行本地追加 <1ms，持锁与动作原子化。
+        """
+        user = require_user(request)
+        action = (body.get("action") or "").strip()
+        if action not in hitl.ACTIONS:
+            raise HTTPException(status_code=422, detail=f"未知动作: {action}")
+        note = (body.get("note") or "").strip()
+        async with lock:
+            alert = next((a for a in state["alerts"]
+                          if a.get("alert_id") == alert_id), None)
+            if alert is None:
+                raise HTTPException(status_code=404,
+                                    detail="告警不存在或已滚出窗口")
+            if (alert.get("review") or {}).get("status") == "escalate":
+                raise HTTPException(status_code=409, detail="已升级移交（终态）")
+            review = hitl.apply_action(
+                alert, action, user, note,
+                state["tracks"].get(alert.get("track_id")))
+            alert["review"] = review
+            hitl.append_audit(user, alert, review)
+            # board 内部 SSE 协议（非契约 MQTT 主题）：多屏同步徽标；
+            # 经 history 窗口补放，重连一致
+            msg = {"type": "alert_status", "ts": review["ts"],
+                   "data": {"alert_id": alert_id, "status": review["status"],
+                            "by": review["by"], "ts": review["ts"],
+                            "note": review["note"]}}
+            _history_push(msg)
+        _fanout(msg)
+        return {"alert_id": alert_id, "review": review}
+
+    @app.get("/api/alerts/{alert_id}/package")
+    async def alert_package(alert_id: str,
+                            request: Request) -> PlainTextResponse:
+        """升级移交包（纯文本，值班员线下转交授权机构，board.md §9）。"""
+        require_user(request)
+        async with lock:
+            alert = next((a for a in state["alerts"]
+                          if a.get("alert_id") == alert_id), None)
+            if alert is None:
+                raise HTTPException(status_code=404,
+                                    detail="告警不存在或已滚出窗口")
+            if (alert.get("review") or {}).get("status") != "escalate":
+                raise HTTPException(status_code=409, detail="未升级，无移交包")
+            text = hitl.handover_package(alert)
+        return PlainTextResponse(text)
 
     @app.get("/api/events")
     async def events(request: Request) -> StreamingResponse:

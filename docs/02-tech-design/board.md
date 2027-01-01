@@ -63,4 +63,15 @@ board 每收到一条 track 消息：`lag = wall_now - wall_of(ts)`（含 REPLAY
 
 ## 8. 与契约关系
 
-消费 track/alert/heartbeat 三类消息（contracts-v1 §4/§5/§6）；不产生任何消息。
+消费 track/alert/heartbeat 三类消息（contracts-v1 §4/§5/§6）；不产生任何 MQTT 消息（人在回路动作走进程内 API + board 内部 SSE 协议，见 §9——契约 v1 主题与 alert schema 零改动，`advice_payload` 恒 null 保持）。
+
+## 9. 人在回路（HITL，M5 v1，2027-01-01）
+
+- **业界基准**（2027-01-01 调研）：ISA-18.2 / IEC 62682（GB/T 41261）告警状态机（未确认→ACKED，确认记录操作员+时间）；ICAO《Protection of Civil Aviation Infrastructure Against Unmanned Aircraft》分级响应协议 + 明确升级阈值；DoD Directive 3000.09 / EU AI Act Art.14 人工监督须可覆盖/改判（防自动化偏见）。
+- **审批-授权-执行分离**（AGENTS.md §0 红线的落地形态）：
+  - **审批（系统内）**：值班员（ADR-006 登录身份；`SF_AUTH=off` 时记 `anonymous`）对告警复核——`POST /api/alerts/{alert_id}/action`，action ∈ `ack`（已复核）/ `dismiss`（误报改判，与 ack 可互相修正）/ `escalate`（升级移交，**终态**）；
+  - **授权 + 执行（系统外）**：escalate 后 `GET /api/alerts/{alert_id}/package` 生成移交包（纯文本：告警证据 + 升级时刻航迹快照 + 系统建议 + 免责声明），值班员**线下**转交授权机构（电话/传真/复制）——系统不向任何方向自动发送；处置决定与执行永远在系统外。
+- **审计**：`data/hitl-audit.jsonl`（`SF_HITL_LOG` 覆盖）append-only 每动作一行（ts/user/alert_id/track_id/level/action/note[+snapshot]）；内存 review 就地标注到 alerts deque 条目上（随 100 条窗口滚动），审计为持久真值。改判全留痕。
+- **合规守卫**：移交包与 advice 同黑名单口径（`FORBIDDEN_ADVICE_KEYWORDS` 运行时 assert + 测试双保险，risk-register R01）；移交包不含任何执行参数。
+- **多屏同步**：SSE 新增 board 内部消息类型 `alert_status`（非契约 MQTT 主题）——动作实时广播，经 30s history 窗口补放，断线重连一致。
+- **已知限制（M1 POC）**：board 重启后内存 review 复位（审计 JSONL 保留）；EU AI Act Art.14(5) 双人复核为特定高风险场景要求（M5+ 再评估）；审计先行于状态变更（审计写失败则动作整体失败，不留未审计状态）。
