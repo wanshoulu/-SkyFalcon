@@ -68,7 +68,8 @@ class IoUTracker:
     def __init__(self, iou_match: float = 0.3, confirm_frames: int = 3,
                  coast_frames: int = 8,
                  min_confirm_speed_px: float = 0.0,
-                 static_evict_frames: int = 45) -> None:
+                 static_evict_frames: int = 45,
+                 merge_dist_px: float = 0.0) -> None:
         self.iou_match = iou_match
         self.confirm_frames = confirm_frames
         self.coast_frames = coast_frames
@@ -86,6 +87,12 @@ class IoUTracker:
         # au410 实测静态假轨寿命均值 ≤0.15 px/帧，最慢真轨 0.51 px/帧
         # （悬停相），0.2 居中留双侧余量。0.8 门限下即 0.2。
         self.static_evict_frames = static_evict_frames
+        # 近邻航迹合并（检测分裂治理，M4 路线①）：au410 实测碎轨时间
+        # 重叠（gap 为负）——同帧多轨并存，成因是 blob 一分为二后两轨
+        # 并行抢检测。同帧中心距离 < merge_dist_px 的两轨合并，保留
+        # hits 大者（更成熟）。0 = 关闭（默认；sim 多目标场景两目标
+        # 间距远，不受影响）。au410 口径与 tol_px=20 对齐取 20-25。
+        self.merge_dist_px = merge_dist_px
         self._next_id = 1
         self._tracks: list[TrackedTarget] = []
         self._last_dxy: dict[int, tuple[float, float]] = {}
@@ -204,6 +211,35 @@ class IoUTracker:
         alive.extend(t for t in self._tracks
                      if t not in predicted and t.status == TrackStatus.TENTATIVE
                      and t.hits == 1 and t.coast_lost == 0)
+
+        # ---- 5. 近邻航迹合并（检测分裂治理）----
+        # 合并条件：同帧中心距离 < merge_dist_px 且速度差 < merge_dv_px
+        # （分裂自同一目标的两轨速度相近；速度门防「假轨吸收真轨」——
+        # au410 实测热斑假轨比小且暗的真目标更稳定可见，纯 hits 裁决
+        # 会把真轨喂给假轨，continuity 92%→34%）。保留 hits 大者；被
+        # 吸收轨从速度表清除（防 _last_dxy 残留）。每帧 O(n²)（n 个位
+        # 数量级）。
+        if self.merge_dist_px > 0.0 and len(alive) > 1:
+            alive.sort(key=lambda t: -t.hits)  # 稳定排序：成熟轨在前
+            keep: list[TrackedTarget] = []
+            for t in alive:
+                absorbed = False
+                for k in keep:
+                    dist = ((k.bbox[0] + k.bbox[2] / 2 - t.bbox[0] - t.bbox[2] / 2) ** 2
+                            + (k.bbox[1] + k.bbox[3] / 2 - t.bbox[1] - t.bbox[3] / 2) ** 2
+                            ) ** 0.5
+                    if dist >= self.merge_dist_px:
+                        continue
+                    dv = ((t.vx - k.vx) ** 2 + (t.vy - k.vy) ** 2) ** 0.5
+                    if dv >= 1.5:  # 速度差门（px/帧）：非同源分裂，不合并
+                        continue
+                    k.hits = max(k.hits, t.hits)
+                    self._last_dxy.pop(t.track_id, None)
+                    absorbed = True
+                    break
+                if not absorbed:
+                    keep.append(t)
+            alive = keep
         self._tracks = alive
         return list(self._tracks)
 

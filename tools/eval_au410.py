@@ -31,7 +31,9 @@ from sim.prerender import CHUNK_FRAMES  # noqa: E402
 
 def run_pipeline(prefix: Path, detect_sigma: float = 3.0,
                  min_area_px: int = 4, tol_px: float = 20.0,
-                 min_confirm_speed_px: float = 0.0) -> dict:
+                 min_confirm_speed_px: float = 0.0,
+                 coast_frames: int = 8,
+                 merge_dist_px: float = 0.0) -> dict:
     """在单个场景上跑检测→跟踪,返回连续率(Pd@R 口径) + false-track 统计。
 
     false_track:输出航迹在容差内从未命中任何真值点的航迹(纯杂波轨)。
@@ -44,7 +46,8 @@ def run_pipeline(prefix: Path, detect_sigma: float = 3.0,
     meta = json.loads((prefix.parent / (stem + "_meta.json")).read_text("utf-8"))
     truth = np.load(prefix.parent / (stem + "_truth.npy"))
     det = BlobDetector(detect_sigma=detect_sigma, min_area_px=min_area_px)
-    trk = IoUTracker(min_confirm_speed_px=min_confirm_speed_px)
+    trk = IoUTracker(min_confirm_speed_px=min_confirm_speed_px,
+                     coast_frames=coast_frames, merge_dist_px=merge_dist_px)
 
     tracks_out: dict[str, list[tuple[int, float, float]]] = {}
     for fi in range(meta["n_frames"]):
@@ -113,6 +116,20 @@ def run_pipeline(prefix: Path, detect_sigma: float = 3.0,
     fl = [len(t["samples"]) for t in out if hit_ratio[t["track_id"]] == 0]
     ml = [len(t["samples"]) for t in out if hit_ratio[t["track_id"]] > 0]
 
+    def _spd(samples: list[tuple[int, float, float]]) -> float:
+        """航迹出生以来平均速度（净位移/样本数，与 tracker 口径一致）。"""
+        if len(samples) < 2:
+            return 0.0
+        ( _, x0, y0) = samples[0]
+        (_, x1, y1) = samples[-1]
+        return math.hypot(x1 - x0, y1 - y0) / (len(samples) - 1)
+
+    fs = sorted(_spd(t["samples"]) for t in out if hit_ratio[t["track_id"]] == 0)
+    ms = sorted(_spd(t["samples"]) for t in out if hit_ratio[t["track_id"]] > 0)
+
+    def _q(v: list[float], p: float) -> float | None:
+        return round(float(np.percentile(v, p)), 3) if v else None
+
     return {
         "prefix": str(prefix),
         "segment": meta.get("segment", stem),
@@ -132,6 +149,10 @@ def run_pipeline(prefix: Path, detect_sigma: float = 3.0,
             "false_max": int(max(fl)) if fl else None,
             "matched_p50": float(np.percentile(ml, 50)) if ml else None,
             "matched_min": int(min(ml)) if ml else None,
+        },
+        "speed_diag": {
+            "false_p10_p50_p90": [_q(fs, 10), _q(fs, 50), _q(fs, 90)],
+            "matched_p10_p50_p90": [_q(ms, 10), _q(ms, 50), _q(ms, 90)],
         },
         "n_matched_tracks": sum(1 for r in hit_ratio.values() if r > 0),
         "out_track_samples": int(sum(len(v) for v in tracks_out.values())),
