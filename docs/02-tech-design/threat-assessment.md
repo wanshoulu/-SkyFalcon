@@ -21,12 +21,18 @@
 | < 0.6×半径 | medium |
 | 其余 | low |
 
-### 轴 B：运动学
+### 轴 B：运动学 + 徘徊（v2 方向性判据）
 
 | 条件 | 等级 |
 |---|---|
-| 朝向保护核心（速度矢量与指向核心矢量夹角 < 30°）且闭合速度 > 阈值 | 至少 high |
-| 徘徊（速度 < 阈值且位置方差小，持续 > 10s） | 至少 medium |
+| 朝向保护核心（速度矢量与指向核心矢量夹角 < 30°）且闭合速度 ≥ 高阈值 | 至少 high |
+| 速度 ≥ 高阈值但不朝核心（横穿/远离） | 至少 medium（v2：方向性判据，高速横穿非持续逼近） |
+| 速度 ≥ 中阈值 | 至少 medium |
+| 徘徊（速度 < 15px/s 且位置漂移 < 40px，持续 > 10s） | 至少 medium |
+
+业界对齐：Drones 2025 "3D Dynamic UAV Threat Assessment Using Approach
+Directionality"——接近方向性（速度在「指向保护资产」方向的投影）为核心判据；
+v1 纯速度大小分档（无方向）高估横穿/远离目标。
 
 ### 触发与去抖
 
@@ -51,9 +57,14 @@
 |---|---|---|
 | CORE_POINTS | 场景给定 | 保护核心像素坐标集 |
 | APPROACH_ANGLE | 30° | 趋近判定夹角 |
-| CLOSURE_SPEED | 场景标定 | 闭合速度阈值（px/s） |
-| LOITER_SPEED / LOITER_T | 标定 / 10s | 徘徊判定 |
+| CLOSURE_SPEED | speed_high_px 同值 | 闭合速度阈值（px/s） |
+| LOITER_SPEED / LOITER_T | 15px/s / 10s | 徘徊判定（v2） |
+| LOITER_RADIUS | 40px | 徘徊位置漂移半径（v2） |
 | DERANK_DELAY | 3s | 降级确认延迟 |
+
+v2（M5 任务链）补记：触发轴标注（距离/接近/徘徊进 `reason_detail`）；
+评估器 per-track 状态防泄漏（`prune`，同 main.py last_levels 模式）。
+后置拍板项：3D 高度轴（stereo 轨 u，业界 w_Δh 判据）、保护核心价值分级。
 
 ## 5. 失效模式
 

@@ -270,9 +270,12 @@ async def run(host: str = "127.0.0.1", port: int = 1883,
                     alert_seq += 1
                     speed = (t.vx ** 2 + t.vy ** 2) ** 0.5
                     reason, rf_extra = _rf_reason(rf_ctx, msg_epoch)
+                    # v2：触发轴标注（threat-assessment.md §2「reason
+                    # 标注触发轴」）——距离/接近/徘徊判据进 reason_detail
+                    axis = assessor.axis_reason.get(t.track_id, "")
                     detail = (f"级别 {prev.value}→{level.value}, "
                               f"速度 {speed:.0f}px/s, hits {t.hits}"
-                              f"{rf_extra}")
+                              f"; {axis}{rf_extra}")
                     payload = _alert_payload(t.track_id, level, detail, reason)
                     payload["alert_id"] = f"A{_now_iso()[:10].replace('-', '')}-{alert_seq:04d}"
                     ts = _now_iso()
@@ -289,6 +292,8 @@ async def run(host: str = "127.0.0.1", port: int = 1883,
                 for tid in list(last_levels):
                     if tid not in active_ids:
                         del last_levels[tid]
+                # v2：评估器内部状态（去抖/徘徊/轴标注）同款防泄漏
+                assessor.prune(active_ids)
 
             # 2Hz 聚合发布 track。契约 §1 的 2Hz 指数据集时间轴节拍；
             # v0.2 修复：此前用墙钟门控，回放提速 speed>1 时输出分辨率
