@@ -317,6 +317,22 @@ e2e 审计隔离（`tests/conftest.py` 将 `SF_ALERT_LOG/SF_HITL_LOG` 默认
 → 残留占 8308 假性升级 + broker 半死路由，孤儿不进 pid 文件，
 start 健康检查打到旧进程上，需整栈干净重启才能恢复）。
 
+**board 域 E「三维 geofence」交付（2027-01-01，45fa2b0）**：立体警戒
+空域 = 分档嵌套圆柱（critical 0.15R 红 / high 0.35R 琥珀 / medium
+0.60R 绿，ellipse `extrudedHeight` 拉伸 + D2-a 地形贴附；俯视=同心环、
+侧视=体积——业界 protected volume 口径）。几何真值经新增
+`GET /api/geometry` 下发（board 内部 API，`/api/ota` 同款注入 + 503
+兜底）：tier 阈值直引 `assess.py` DIST 常量、ceil_m=低空判据 50m
+——**展示与判据同源**（env 覆盖后两视图自动同步）；503/离线回退 sim
+几何。2D 视图同步兑现 board.md §2 的分级色环设计承诺（M0 以来欠账）。
+审计补全：params 快照增 `core_points`（NIST AU-3 距离轴回放复算完整
+要素）。实测教训固化：2D 首版色环块置于 `const sx` 声明之前致 TDZ
+ReferenceError、rAF 链断裂画布全白（浏览器实测抓到）——修复 + 声明顺序
+守卫。193 全绿（新增 geometry 判据同源守卫 + 3D/2D 静态守卫 + TDZ
+守卫 + audit 断言更新），ruff 清洁；远端 restart 后 45s 内数据恢复、
+geometry API/双页面守卫全过。后置拍板项：判据层距离轴 3D 化（含 u 的
+3D 距离，RULESET v2.2 候选——au410 2D 轨无 u，评估口径分裂须先拍板）。
+
 - 威胁分级完善（运动学+行为模式+场地价值）；
 - 反制建议生成（可解释规则 → RL 仿真辅助，参考调研中残差 PPO 方向）；
 - 人在回路工作流 v2（EU AI Act Art.14(5) 双人复核候选；board 重启状态
