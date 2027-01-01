@@ -203,6 +203,20 @@ frag 12.4→6.2–9.8（−50%）、false 轨 −20%，但 continuity min 92.3%�
 假轨 p50 3.86px/帧 > 真轨 2.65），且 au410 单目标真值使其他真实移动物全计为
 假航迹，绝对 ratio 系统性高估（相对口径即参数对比可信用）。
 
+**路线②「语义级鉴别」落地（2027-01-01，PoC 验证通过）**：cascade 架构（业界
+反无人机标准两级形态：红外粗测→算法确认）——`edge/detect/validator.py`
+`SemanticValidator`：blob 候选 patch 的 10 维形态学特征（尺寸/长宽比/峰值
+突出度/SNR/熵/负梯度/亮斑占比）+ 线性 LR，零深度学习依赖（推理一次点积），
+训练/推理特征同源（`feats()` 单一定义）。训练 `tools/train_semantic.py`
+（LOO 留一段交叉验证守卫线 AUC≥0.85，权重入 `edge/detect/semantic_lr.json`）：
+LOO AUC 0.933 / 真候选保留 0.946 / 假候选滤除 0.676。端到端（5 段，
+thr=0.2）：**假轨 28.6→3.0/段（−90%）、ratio 69.8%→21.7%（相对 −69%）、
+continuity min/avg 0.923/0.962→0.923/0.952 零损失**、matched 碎轨 12.4→10.8。
+接入点：eval_au410 `semantic_thr` 参数 + edge/main.py 真管线
+（`SF_SEMANTIC_THR` env 默认 0=关、OTA `semantic_thr` 热下发）。剩余 3.0
+假轨/段为特征与真无人机相似的负样本（后续 CNN 表征升级空间）；au410 口径
+下单目标真值污染使 ratio 绝对值仍高估，M4 野外验收需多目标真值场地复测。
+
 ## M5+ · 任务链
 
 - 威胁分级完善（运动学+行为模式+场地价值）；

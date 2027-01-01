@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from edge.detect.detector import BlobDetector  # noqa: E402
+from edge.detect.validator import SemanticValidator  # noqa: E402
 from edge.track.tracker import IoUTracker  # noqa: E402
 from sim.metrics import track_continuity  # noqa: E402
 from sim.prerender import CHUNK_FRAMES  # noqa: E402
@@ -33,7 +34,8 @@ def run_pipeline(prefix: Path, detect_sigma: float = 3.0,
                  min_area_px: int = 4, tol_px: float = 20.0,
                  min_confirm_speed_px: float = 0.0,
                  coast_frames: int = 8,
-                 merge_dist_px: float = 0.0) -> dict:
+                 merge_dist_px: float = 0.0,
+                 semantic_thr: float = 0.0) -> dict:
     """在单个场景上跑检测→跟踪,返回连续率(Pd@R 口径) + false-track 统计。
 
     false_track:输出航迹在容差内从未命中任何真值点的航迹(纯杂波轨)。
@@ -54,6 +56,8 @@ def run_pipeline(prefix: Path, detect_sigma: float = 3.0,
         ck, off = divmod(fi, CHUNK_FRAMES)
         frame = np.load(prefix.parent / f"{stem}_c{ck}.npy", mmap_mode="r")[off]
         dets = det.detect(frame)
+        if semantic_thr > 0.0:  # M4 路线②：候选级语义过滤（默认关）
+            dets = SemanticValidator().filter(frame, dets, semantic_thr)
         tracks = trk.update(dets)
         from edge.track.tracker import TrackStatus  # noqa: PLC0415
         for t in tracks:

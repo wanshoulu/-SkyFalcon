@@ -27,6 +27,7 @@ def run(data_prefix: str | None = None, broker_host: str | None = None,
         sensor_id: str = "eo-ir-01", site: str = "testbed") -> None:
     """M1 管线 + M3 闭环：难例上报 / OTA / 断网 journal。"""
     from edge.detect.detector import BlobDetector
+    from edge.detect.validator import SemanticValidator
     from edge.journal import EdgeJournal
     from edge.mqtt_bus import Bus
     from edge.ota import OtaApplier
@@ -48,6 +49,10 @@ def run(data_prefix: str | None = None, broker_host: str | None = None,
     # 合成场景默认 0（口径不变）。环境变量可覆盖（compose/测试）。
     tracker = IoUTracker(min_confirm_speed_px=float(
         os.environ.get("SF_MIN_CONFIRM_SPEED_PX", "0.0")))
+    # M4 路线②：候选级语义过滤（au410 实测 thr=0.2 假轨 -90%、
+    # continuity 无损；默认 0=关，合成场景口径不变）。
+    semantic_thr = float(os.environ.get("SF_SEMANTIC_THR", "0.0"))
+    validator = SemanticValidator() if semantic_thr > 0.0 else None
     state_dir = Path(os.environ.get("SF_EDGE_STATE_DIR",
                                     Path(__file__).parent / "_state"))
     journal = EdgeJournal(state_dir)
@@ -72,6 +77,11 @@ def run(data_prefix: str | None = None, broker_host: str | None = None,
         # 杂波抑制门限 OTA 可下发（0 = 关闭）
         tracker.min_confirm_speed_px = float(
             params.get("min_confirm_speed_px", 0.0))
+        # 语义过滤阈值 OTA 可下发（0 = 关闭；>0 时惰性构建验证器）
+        nonlocal validator, semantic_thr
+        semantic_thr = float(params.get("semantic_thr", semantic_thr))
+        if semantic_thr > 0.0 and validator is None:
+            validator = SemanticValidator()
         log.info("OTA 生效: %s", params)
 
     ota_applier = OtaApplier(state_dir=state_dir, sensor_id=sensor_id,
@@ -125,6 +135,8 @@ def run(data_prefix: str | None = None, broker_host: str | None = None,
     t0 = time.monotonic()
     for frame in source.frames():
         dets = detector.detect(frame.image)
+        if validator is not None and semantic_thr > 0.0:
+            dets = validator.filter(frame.image, dets, semantic_thr)
         tracks = tracker.update(dets)
         # ---- M3：难例上报（track-lost / miss-streak 触发）----------------
         coasting = [t for t in tracks if t.status == TrackStatus.COASTING]
