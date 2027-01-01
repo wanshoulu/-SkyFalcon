@@ -312,9 +312,10 @@ axis_kind）+ 来源（ruleset + 判据参数快照 params——env 覆盖后实
 检查 + 向后兼容），189 全绿，ruff 清洁。工程卫生两补丁（同日）：①
 e2e 审计隔离（`tests/conftest.py` 将 `SF_ALERT_LOG/SF_HITL_LOG` 默认
 指向 `data/tmp/e2e-*.jsonl`，测试告警不再污染演示数据）；②
-`deploy/remote_dev.sh` stop 增 TERM→5s→KILL 兜底——远端事故教训
-（asyncio 卡死进程 TERM 杀不死 → 残留占 8308 假性升级 + broker 半死
-路由，需整栈干净重启才能恢复）。
+`deploy/remote_dev.sh` stop 三层加固（TERM→5s→KILL 兜底 + pid 文件外
+孤儿进程按命令名强杀）——远端事故教训（asyncio 卡死进程 TERM 杀不死
+→ 残留占 8308 假性升级 + broker 半死路由，孤儿不进 pid 文件，
+start 健康检查打到旧进程上，需整栈干净重启才能恢复）。
 
 - 威胁分级完善（运动学+行为模式+场地价值）；
 - 反制建议生成（可解释规则 → RL 仿真辅助，参考调研中残差 PPO 方向）；

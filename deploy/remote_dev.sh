@@ -113,6 +113,15 @@ stop() {
         fi
         rm -f "$PID/$name.pid"
     done
+    # 残留兜底：pid 文件之外的孤儿进程（事故复发根因——卡死进程 TERM 杀不
+    # 死，pid 文件被 rm 后成孤儿，仍占 8308 使健康检查打到旧代码上）
+    for pat in cloud.main stereo_node broker_standalone; do
+        if pgrep -f "$pat" >/dev/null 2>&1; then
+            pkill -KILL -f "$pat" 2>/dev/null
+            sleep 1
+            echo "[stop] 残留 $pat 已强杀"
+        fi
+    done
 }
 
 status() {
