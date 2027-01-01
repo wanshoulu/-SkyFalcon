@@ -59,8 +59,17 @@ ssh ubuntu@192.144.137.185 'tar -xzf /tmp/vendor.tgz -C ~/skyfalcon/cloud/board/
 `deploy/remote_dev.sh restart`（改 Python 需重启；改 HTML 免重启）。
 
 演示栈（与 `tools/demo_board.ps1` 同构，`SF_AUTH=off` 演示口径）：
-`deploy/remote_dev.sh start`，大屏 `http://<server-ip>:8308/3d.html`
-（云安全组放行 8308；broker 仅绑 127.0.0.1 不对公网暴露）。
+`deploy/remote_dev.sh start`。大屏访问三选一：
+
+- **Tailscale 直连（推荐，零公网暴露）**：两端加入同一 tailnet 后开
+  `http://<ts-ip>:8308/3d.html`。注意本机系统代理可能拦 100.64/10 网段
+  （症状 502），浏览器设 NO_PROXY 直连即可（实测 Firefox 关代理通过）。
+- SSH 隧道：`ssh -L 8308:127.0.0.1:8308 ubuntu@<host>` 后开
+  `http://127.0.0.1:8308/3d.html`。
+- 公网直连：云安全组放行 8308/TCP 后 `http://<公网IP>:8308/3d.html`
+  （`SF_AUTH=off` 演示口径勿做长期公网暴露，需暴露时改 `SF_AUTH=on`）。
+
+broker 仅绑 127.0.0.1 不对公网暴露；服务器重启后栈不自动拉起（手动 `start`）。
 日志 `data/logs/`、PID `data/pids/`（均在 gitignore data/ 下，不污染 work tree）。
 
 ## M3：边云闭环相关
