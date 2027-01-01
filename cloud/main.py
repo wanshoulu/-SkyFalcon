@@ -28,10 +28,12 @@ from cloud.fusion.stereo import track_payload as stereo_payload
 from cloud.ota_manager import OtaManager
 from cloud.threat.assess import (
     FORBIDDEN_ADVICE_KEYWORDS,
+    RULESET_VERSION,
     ThreatAssessor,
     ThreatLevel,
     advice_for,
 )
+from cloud.threat.audit import append_alert_audit
 
 # 场地约定（threat-assessment.md §2 + fusion.md §10 标定）：
 # 核心区 = 画面中心（sim 1920×1080）；M1 的 (320,240)/400 是 640×480 时代
@@ -116,6 +118,7 @@ def _alert_payload(tid: str, level: ThreatLevel, detail: str,
 
     M5 反制建议 v1：advice_for 按主触发轴细化文案（approach/loiter/
     low-alt → 场景化「请求何种人工动作」；距离/速度主轴 → M1 固定模板）。
+    M5 全链路审计：ruleset 版本自证（contracts v1.6 增补，可选字段）。
     """
     advice = advice_for(level, axis_kind)
     assert not any(kw in advice for kw in FORBIDDEN_ADVICE_KEYWORDS)
@@ -127,6 +130,7 @@ def _alert_payload(tid: str, level: ThreatLevel, detail: str,
         "reason_detail": detail,
         "advice": advice,
         "advice_payload": None,
+        "ruleset": RULESET_VERSION,
     }
 
 
@@ -285,6 +289,9 @@ async def run(host: str = "127.0.0.1", port: int = 1883,
                                               assessor.axis_kind.get(t.track_id))
                     payload["alert_id"] = f"A{_now_iso()[:10].replace('-', '')}-{alert_seq:04d}"
                     ts = _now_iso()
+                    # M5 全链路审计：证据帧+规则版本落盘，审计先行于发布
+                    # （写盘失败即整体失败——HITL 审计同款原则）
+                    append_alert_audit(ts, payload, assessor, t)
                     bus.publish_alert(payload, ts)
                     await ingest({"schema": "sf.v1", "type": "alert",
                                   "ts": ts, "data": payload}, replay_lag_ms)

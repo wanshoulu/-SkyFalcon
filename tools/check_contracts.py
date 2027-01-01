@@ -250,6 +250,9 @@ def check_alert(msg: dict) -> None:
     _check_enum(data["level"], LEVELS, where, "level")
     if not re.match(r"^[TD]\d+$", data["track_id"]):
         raise ContractError(f"{where}: track_id must match 'T{{n}}' or 'D{{n}}' (v1.5 3D)")
+    # v1.6：规则版本标识（可选——缺省合法，≤v1.5 消息向后兼容）
+    if "ruleset" in data:
+        _require(data, "ruleset", (str,), where)
     # 合规黑名单（risk-register R01）：advice 不得含执行指令关键词
     advice = data["advice"]
     for kw in FORBIDDEN_ADVICE_KEYWORDS:
@@ -393,6 +396,7 @@ SAMPLES: dict[str, dict] = {
             "reason": "intrusion-geofence", "reason_detail": "距离保护核心 < 150m",
             "advice": "建议通知安保值班负责人，做好复核与上报准备",
             "advice_payload": None,
+            "ruleset": "threat-v2.1",
         },
     },
     "heartbeat": {

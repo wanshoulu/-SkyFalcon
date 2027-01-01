@@ -221,7 +221,8 @@
     "reason": "intrusion-geofence",
     "reason_detail": "距离保护核心 < 150m",
     "advice": "建议人工复核EO/IR确认",
-    "advice_payload": null
+    "advice_payload": null,
+    "ruleset": "threat-v2.1"
   }
 }
 ```
@@ -230,6 +231,7 @@
 - `advice`：建议文本，**永不包含执行指令**（无干扰频率、无打击坐标下发）；`advice_payload` M1 恒 null，预留给授权机构的结构化建议（合规隔离点）。
 - `reason` v1.1 扩展取值：`"rf-emission"`（频谱事件与航迹时空关联，M2）。仍为自由文本字段，枚举约束不进校验器。
 - `track_id`：引用对应航迹 ID（`T{int}` 2D / `D{int}` 3D，v1.5 §4c）。
+- `ruleset`（v1.6 增补，可选）：威胁评估规则版本标识（`threat-{x.y}`，与 `cloud/threat/assess.py` `RULESET_VERSION` 同步）——M5 全链路审计：每条建议可追溯到规则版本。缺省合法（≤v1.5 消息向后兼容）。
 
 ## 6. heartbeat 消息（云→屏）
 
@@ -331,5 +333,9 @@
 - v1.5（M4 三维空间建模）：track 增补可选 `est`（§4b 单目几何估计）/
   `pos_3d`（§4c 双站三角化 3D 航迹）；`geo.alt_m` 语义升级为
   单目几何估计高度（无 est 时保持站点海拔示意值）。非破坏。
+- v1.6（M5 全链路审计）：alert data 增补可选 `ruleset`（§5）——威胁
+  评估规则版本标识（`threat-v2.1`），建议消息自证规则版本；系统侧
+  append-only 审计 `data/alert-audit.jsonl`（证据帧+判据参数快照，与
+  hitl-audit 按 alert_id 关联成全链路）。非破坏。
 - v1.x：字段新增（非破坏）。
 - v2：破坏性变更（坐标系切 WGS84、cls 扩展）。

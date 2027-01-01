@@ -83,6 +83,18 @@ loiter > low-alt > speed > distance）场景化建议文案，仍为纯文本
 （合规红线不变：`advice_payload` 恒 null，M1 契约约束保持）；RL 仿真
 辅助为 v2 后置方向。
 
+审计 v1（M5 任务链第四项·全链路审计）：每条发布的 alert 落
+append-only 审计 `data/alert-audit.jsonl`（`SF_ALERT_LOG` 可覆盖，
+`cloud/threat/audit.py`）：输出（level/advice）+ 来源（ruleset +
+判据参数快照 params——env 覆盖后的实际生效值）+ 证据帧（evidence：
+state/geo/u/quality/sensor_ids，发布时刻定格）。审计先行于发布
+（写盘失败即整体失败，HITL 审计同款原则）。与 `data/hitl-audit.jsonl`
+（人工决策）按 alert_id 关联 → 全链路回放「证据帧→建议→人工决策」。
+alert data 增补可选 `ruleset` 字段（contracts v1.6）：建议消息自证
+规则版本。业界对齐：EU AI Act Art.12（事件自动记录、≥6 个月留存）
++ Buckler 审计轨迹四要素（输入快照/输出/来源版本/人工动作）+ NIST
+SP 800-92（审计记录完整要素）。
+
 ## 5. 失效模式
 
 | 失效 | 行为 | 对策 |

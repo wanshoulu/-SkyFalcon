@@ -24,6 +24,11 @@ class ThreatLevel(StrEnum):
     CRITICAL = "critical"
 
 
+# 规则版本标识（M5 全链路审计，contracts v1.6 alert.data.ruleset）：
+# 判据/阈值/建议文案有实质演进时递增（v2.1 = 低空轴 + 主轴建议）——
+# 审计回放按此追溯「这条建议按哪个版本规则算出」。
+RULESET_VERSION = "threat-v2.1"
+
 # advice 模板（threat-assessment.md §3）——固定文案，无执行参数
 ADVICE_TEMPLATES: dict[ThreatLevel, str] = {
     ThreatLevel.LOW: "继续监视，无需行动",

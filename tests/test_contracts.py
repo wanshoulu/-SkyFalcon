@@ -153,6 +153,23 @@ def test_alert_payload_not_null() -> None:
         raise AssertionError("compliance: advice_payload must be null in M1")
 
 
+def test_alert_bad_ruleset_type() -> None:
+    """v1.6：ruleset 须为字符串（缺省合法，存在则类型受限）。"""
+    msg = _bad("alert", lambda m: m["data"].__setitem__("ruleset", 2.1))
+    try:
+        validate(msg)
+    except ContractError as e:
+        assert "ruleset" in str(e)
+    else:
+        raise AssertionError("should reject non-string ruleset")
+
+
+def test_alert_ruleset_optional_backward_compat() -> None:
+    """v1.6：缺省 ruleset 的老 alert 消息仍合法（≤v1.5 向后兼容）。"""
+    msg = _bad("alert", lambda m: m["data"].pop("ruleset"))
+    validate(msg)  # 不抛即通过
+
+
 def test_heartbeat_bad_lag() -> None:
     msg = _bad("heartbeat", lambda m: m["data"].__setitem__("lag_ms", -1))
     try:
