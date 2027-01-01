@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
+from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
@@ -34,6 +36,9 @@ def run_pipeline(prefix: Path, detect_sigma: float = 3.0,
 
     false_track:输出航迹在容差内从未命中任何真值点的航迹(纯杂波轨)。
     FAR/hour = false_tracks / 段时长(数据集时间轴) × 3600。
+    假目标率 = false_tracks / n_out_tracks(M4「野外假目标率<10%」量纲,
+    evaluation-baseline §1.1)。Pd@R 像素分档:视场中心为原点、半径 1/3 三档
+    (au410 无距离真值的数据集预演口径,含跟踪确认延迟)。
     """
     stem = prefix.name
     meta = json.loads((prefix.parent / (stem + "_meta.json")).read_text("utf-8"))
@@ -74,6 +79,40 @@ def run_pipeline(prefix: Path, detect_sigma: float = 3.0,
             false_tracks += 1
 
     dur_h = meta["n_frames"] / meta["fps"] / 3600.0
+
+    # Pd@R 像素分档(evaluation-baseline §1.1:视场中心为原点,半径 1/3 档)
+    frame0 = np.load(prefix.parent / f"{stem}_c0.npy", mmap_mode="r")
+    cx0, cy0 = frame0.shape[2] / 2.0, frame0.shape[1] / 2.0
+    r_max = math.hypot(cx0, cy0)
+    edges = (0.0, r_max / 3.0, 2.0 * r_max / 3.0, r_max + 1e-9)
+    out_by_frame: dict[int, list[tuple[float, float]]] = defaultdict(list)
+    for t in out:
+        for fi, x, y in t["samples"]:
+            out_by_frame[fi].append((x, y))
+    bin_tot = [0, 0, 0]
+    bin_hit = [0, 0, 0]
+    for fi in range(meta["n_frames"]):
+        for gx, gy, pres in truth[fi]:
+            if not pres:
+                continue
+            d = math.hypot(gx - cx0, gy - cy0)
+            for bi in range(3):
+                if edges[bi] <= d < edges[bi + 1]:
+                    bin_tot[bi] += 1
+                    if any(math.hypot(x - gx, y - gy) <= tol_px
+                           for x, y in out_by_frame.get(fi, [])):
+                        bin_hit[bi] += 1
+                    break
+    bin_names = ("near", "mid", "far")
+    pd_at_r = {bin_names[bi]:
+               {"pd": round(bin_hit[bi] / bin_tot[bi], 3) if bin_tot[bi] else None,
+                "n_truth": bin_tot[bi]}
+               for bi in range(3)}
+
+    # 假/真航迹寿命分离度诊断（M4 假目标率优化的依据）
+    fl = [len(t["samples"]) for t in out if hit_ratio[t["track_id"]] == 0]
+    ml = [len(t["samples"]) for t in out if hit_ratio[t["track_id"]] > 0]
+
     return {
         "prefix": str(prefix),
         "segment": meta.get("segment", stem),
@@ -86,6 +125,14 @@ def run_pipeline(prefix: Path, detect_sigma: float = 3.0,
         "n_out_tracks": len(tracks_out),
         "false_tracks": false_tracks,
         "false_tracks_per_hour": round(false_tracks / dur_h, 1) if dur_h else None,
+        "false_track_ratio": round(false_tracks / len(out), 3) if out else None,
+        "pd_at_r_bins": pd_at_r,
+        "life_diag": {
+            "false_p50": float(np.percentile(fl, 50)) if fl else None,
+            "false_max": int(max(fl)) if fl else None,
+            "matched_p50": float(np.percentile(ml, 50)) if ml else None,
+            "matched_min": int(min(ml)) if ml else None,
+        },
         "n_matched_tracks": sum(1 for r in hit_ratio.values() if r > 0),
         "out_track_samples": int(sum(len(v) for v in tracks_out.values())),
     }
