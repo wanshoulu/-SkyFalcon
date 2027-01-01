@@ -11,6 +11,9 @@
 #
 # 注：融合滤波器为显式内联实现（cloud/fusion/engine.py，与 Stone Soup
 # GaussianState+ConstantVelocity 对齐），无 stonesoup 运行时依赖。
+# amqtt      (EPL)             — 独立 MQTT broker（tools/broker_standalone.py，
+#                              e2e 与本地/远端演示栈共用；compose 生产口径走 EMQX）
+amqtt==0.12.2
 paho-mqtt==2.2.0
 fastapi==0.168.4
 uvicorn==0.58.0

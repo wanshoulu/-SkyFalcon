@@ -1,0 +1,4 @@
+# 测试/开发依赖（远端部署复现：pip install -r requirements-dev.txt）
+# 版本与本地 .venv64 实测锁定一致；远端服务器（Python 3.12）已验证全绿。
+pytest==9.2.0
+httpx==0.29.0
