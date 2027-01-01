@@ -158,15 +158,16 @@ def create_app() -> FastAPI:
         return snapshot()
 
     async def reset_lag() -> None:
-        """新回放会话：清 lag 样本、航迹、补放窗口与告警计数（跨会话
-        混合会污染 P95 口径，且旧轮航迹 last_update 停在老时间轴——
-        新轮时间跳回起点后时间差为负，惰性收割永不触发 → 鬼影跨轮
-        累积；旧轮 history 补放给新会话同样是跨会话污染）。"""
+        """新回放会话：清 lag 样本、航迹与补放窗口（跨会话混合会污染
+        P95 口径，且旧轮航迹 last_update 停在老时间轴——新轮时间跳回
+        起点后时间差为负，惰性收割永不触发 → 鬼影跨轮累积；旧轮
+        history 补放给新会话同样是跨会话污染）。alert_total 不清：
+        「累计告警」为进程级单调口径（离散告警事件无轮间污染，
+        归零会让大屏计数每轮回放清零）。"""
         async with lock:
             state["lag_samples"].clear()
             state["tracks"].clear()
             state["history"].clear()
-            state["alert_total"] = 0
 
     app.state.reset_lag = reset_lag
 

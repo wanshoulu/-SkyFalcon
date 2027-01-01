@@ -233,6 +233,18 @@ def test_alert_count_is_cumulative() -> None:
         assert len(c2.get("/api/alerts").json()) == 20  # 最近列表口径不变
 
 
+def test_alert_count_survives_session_reset() -> None:
+    """累计告警为进程级口径：回放轮切换（reset_lag）不清零，只清
+    轮间污染口径（tracks/lag/history）。"""
+    with TestClient(create_app()) as c2:
+        loop = asyncio.get_event_loop()
+        loop.run_until_complete(c2.app.state.ingest(_alert_msg(), 1.0))
+        loop.run_until_complete(c2.app.state.reset_lag())
+        sit = c2.get("/api/situation").json()
+        assert sit["alert_count"] == 1  # 累计保留
+        assert sit["tracks"] == []     # 航迹口径清空
+
+
 def test_ingest_reaps_stale_tracks() -> None:
     """fusion 删除的航迹不再发布 → 大屏惰性收割（防跨轮鬼影累积）。"""
     def _msg(tid: str, last_update: str) -> dict:
