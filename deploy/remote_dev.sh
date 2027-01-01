@@ -49,8 +49,20 @@ wait_http() {  # wait_http <url> [timeout_s] —— HTTP 就绪轮询
     return 1
 }
 
+rotate_logs() {  # 单日志 >10MB 轮转保留一代（feed.log ~5.6MB/天，不轮转月增 170MB）
+    local f
+    for f in "$LOG"/*.log; do
+        [ -f "$f" ] || continue
+        if [ "$(stat -c%s "$f")" -gt $((10 * 1024 * 1024)) ]; then
+            mv "$f" "$f.old"
+            echo "[log] $(basename "$f") 超过 10MB，已轮转为 *.old"
+        fi
+    done
+}
+
 start() {
     mkdir -p "$LOG" "$PID"
+    rotate_logs
     if alive "$PID/broker.pid"; then
         echo "[skip] broker 已在运行 pid=$(cat "$PID/broker.pid")"
     else

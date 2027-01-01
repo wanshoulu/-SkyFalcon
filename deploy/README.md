@@ -58,6 +58,16 @@ ssh ubuntu@192.144.137.185 'tar -xzf /tmp/vendor.tgz -C ~/skyfalcon/cloud/board/
 日常迭代：本地改码 → 单测绿 → `git push deploy main` → 服务器
 `deploy/remote_dev.sh restart`（改 Python 需重启；改 HTML 免重启）。
 
+远端跑全量 pytest 前先 `remote_dev.sh stop`：e2e 固定端口 18871/8308
+与演示栈相同，栈在跑时 e2e 会「复用」演示 broker/cloud 出现串扰假失败。
+
+开机自启（可选，服务器重启后栈自动拉起）：
+
+```bash
+ssh ubuntu@192.144.137.185 '(crontab -l 2>/dev/null | grep -v remote_dev; \
+  echo "@reboot /home/ubuntu/skyfalcon/deploy/remote_dev.sh start >> /home/ubuntu/skyfalcon/data/logs/reboot.log 2>&1") | crontab -'
+```
+
 演示栈（与 `tools/demo_board.ps1` 同构，`SF_AUTH=off` 演示口径）：
 `deploy/remote_dev.sh start`。大屏访问三选一：
 
