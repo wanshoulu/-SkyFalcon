@@ -196,5 +196,106 @@ def test_e2e_stereo_r2(stack):
     assert p95_ms < 500.0, f"E2E P95 {p95_ms:.0f}ms >= 500ms"
 
 
+@pytest.mark.e2e
+def test_e2e_multistatic(stack):
+    """R3 验收：三站组网（--sites eo-a,eo-b,eo-c）全链路。
+
+    判定四项（对照 R2 五项，e2e 级新增组员覆盖断言）：
+    1. 单 D 轨 + sensor_ids 三站齐（eo-c 参与配对，契约 §4c 站组语义）；
+    2. 3D 精度 P95 < 5m（回放级 3 站 1.66m，链路级余量同 R2 口径）；
+    3. E2E 延迟 P95 < 500ms（三站事件预算 3×5ms/事件，余量同量级）；
+    4. 契约校验（v1.5 §4c，method=stereo）。
+    """
+    from edge.mqtt_bus import Bus
+    from sim.stereo import truth3d
+    from tools.check_contracts import validate
+
+    truth = truth3d()
+
+    received_tracks: list[dict] = []
+    lock = threading.Lock()
+
+    def on_msg(client, userdata, msg):
+        try:
+            p = json.loads(msg.payload.decode())
+        except Exception:  # noqa: BLE001
+            return
+        if p.get("type") == "track":
+            with lock:
+                received_tracks.append(p)
+
+    bus = Bus(site="testbed", sensor_id="probe-r3", port=int(BROKER_PORT))
+    bus.subscribe("sf/testbed/cloud/track", on_msg)
+
+    edge = subprocess.Popen(
+        [sys.executable, "-X", "utf8", "-m", "edge.stereo_node",
+         "--port", BROKER_PORT, "--speed", REPLAY_SPEED,
+         "--sites", "eo-a,eo-b,eo-c"],
+        env=dict(os.environ, PYTHONIOENCODING="utf-8"), cwd=ROOT,
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    try:
+        edge.communicate(timeout=DURATION_S / float(REPLAY_SPEED) + 60.0)
+    except subprocess.TimeoutExpired:
+        edge.kill()
+        edge.communicate()
+        pytest.fail("edge.stereo_node 三站回放超时未退出")
+    time.sleep(1.0)
+    bus.close()
+
+    with lock:
+        tracks = list(received_tracks)
+    assert tracks, "无 3D 融合航迹输出（stereo 引擎未收到三站观测）"
+
+    for msg in tracks:
+        validate(msg)
+
+    track_ids = {msg["data"]["track_id"] for msg in tracks}
+    assert len(track_ids) == 1, f"单目标场景应恰 1 条航迹: {sorted(track_ids)}"
+    tid = next(iter(track_ids))
+    assert tid.startswith("D"), f"多站航迹应 D 前缀（契约 §4c）: {tid}"
+
+    def _iso_to_epoch(ts: str) -> float:
+        return datetime.datetime.fromisoformat(
+            ts.replace("Z", "+00:00")).timestamp()
+
+    samples: list[tuple[float, float, float, float]] = []
+    sensor_union: set[str] = set()
+    for msg in tracks:
+        d = msg["data"]
+        if d["track_id"] != tid:
+            continue
+        p3 = d.get("pos_3d")
+        assert p3 is not None and p3["method"] == "stereo"
+        sensor_union.update(d.get("sensor_ids", []))
+        t_s = _iso_to_epoch(d["last_update"]) - EPOCH_S
+        samples.append((t_s, float(p3["e"]), float(p3["n"]), float(p3["u"])))
+    samples.sort()
+    assert len(samples) >= 40, f"2Hz×30s 至少 40 样本, got {len(samples)}"
+    assert sensor_union == {"eo-a", "eo-b", "eo-c"}, \
+        f"三站组网 sensor_ids 应全覆盖: {sorted(sensor_union)}"
+    print(f"[e2e-r3] track {tid}: {len(samples)} pts, sensors={sorted(sensor_union)}")
+
+    errs: list[float] = []
+    for t_s, e, n, u in samples:
+        fi = int(round(t_s * FPS))
+        if not (0 <= fi < truth.shape[0]) or not truth[fi][3]:
+            continue
+        errs.append(math.dist((e, n, u), tuple(map(float, truth[fi][:3]))))
+    assert len(errs) >= 30, f"可对真值样本不足: {len(errs)}"
+    errs.sort()
+    p95 = errs[int(len(errs) * 0.95)]
+    print(f"[e2e-r3] 3D err: P50={errs[len(errs) // 2]:.3f}m "
+          f"P95={p95:.3f}m max={errs[-1]:.3f}m (n={len(errs)})")
+    assert p95 < 5.0, f"P95 3D 误差 {p95:.3f}m >= 5m"
+
+    sit = json.load(urllib.request.urlopen(
+        f"http://127.0.0.1:{BOARD_PORT}/api/situation"))
+    lag = sit.get("lag", {})
+    assert lag.get("n", 0) >= 3, f"lag 样本不足: {lag}"
+    p95_ms = lag.get("p95", float("inf"))
+    print(f"[e2e-r3] P95 latency = {p95_ms:.1f} ms (target <500)")
+    assert p95_ms < 500.0, f"E2E P95 {p95_ms:.0f}ms >= 500ms"
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v", "-m", "e2e"]))

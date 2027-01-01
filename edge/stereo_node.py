@@ -1,11 +1,12 @@
-"""双站 EO 仿真节点（M4 R2）：eo-a/eo-b 像素流按数据集时间轴发布。
+"""EO 站组仿真节点（M4 R2→R3）：N 站像素流按数据集时间轴发布。
 
 用法：
-    python -m edge.stereo_node --speed 4
+    python -m edge.stereo_node                    # R2 双站基线（默认）
+    python -m edge.stereo_node --sites eo-a,eo-b,eo-c   # R3 三站组网
 
 与 msim_node 同构（合并时间轴 + 墙钟节奏 + v1.1 extra 字段）；区别：
-真值由 sim.stereo 纯模型现场生成（R2 场景自带 3D 真值，不依赖
-prerender 产物），双站外参与 cloud/fusion/stereo.py 同值。
+真值由 sim.stereo 纯模型现场生成（场景自带 3D 真值，不依赖
+prerender 产物），站网外参与 cloud/fusion/stereo.py 同值。
 """
 
 from __future__ import annotations
@@ -28,14 +29,14 @@ def _parse_iso(ts: str) -> datetime:
 
 
 def _merged_events(params: Any) -> list[tuple[float, str, dict[str, Any]]]:
-    """双站流物化并按消息时刻 t 合并排序（同 msim_node._merged_events）。"""
+    """站组流物化并按消息时刻 t 合并排序（同 msim_node._merged_events）。"""
     from sim.render import EPOCH_START_S
     from sim.stereo import stereo_stream, truth3d
 
     truth = truth3d(params)
     epoch_dt = datetime.fromtimestamp(EPOCH_START_S, tz=UTC)
     events: list[tuple[float, str, dict[str, Any]]] = []
-    for cam in ("eo-a", "eo-b"):
+    for cam in params.sites:
         for msg in stereo_stream(truth, params.fps, EPOCH_START_S, cam, params):
             t = (_parse_iso(msg["frame_ts"]) - epoch_dt).total_seconds()
             events.append((t, cam, msg))
@@ -45,8 +46,9 @@ def _merged_events(params: Any) -> list[tuple[float, str, dict[str, Any]]]:
 
 def run(broker_host: str | None = None, broker_port: int | None = None,
         replay_speed: float | None = None, site: str = "testbed",
-        duration_s: float | None = None, seed: int | None = None) -> None:
-    """R2：双站流 → 合并时间轴 → 逐事件按墙钟节奏发布。"""
+        duration_s: float | None = None, seed: int | None = None,
+        sites: tuple[str, ...] | None = None) -> None:
+    """站组流 → 合并时间轴 → 逐事件按墙钟节奏发布。"""
     from edge.mqtt_bus import Bus
     from sim.stereo import StereoParams
 
@@ -57,17 +59,19 @@ def run(broker_host: str | None = None, broker_port: int | None = None,
     base = StereoParams()
     params = StereoParams(
         duration_s=duration_s if duration_s is not None else base.duration_s,
-        seed=seed if seed is not None else base.seed)
+        seed=seed if seed is not None else base.seed,
+        sites=sites if sites is not None else base.sites)
 
     events = _merged_events(params)
     if not events:
         log.warning("事件流为空——直接退出")
         return
-    log.info("stereo 起流: %ds 场景 (%d 事件) @ %sx → %s:%s",
-             int(params.duration_s), len(events), speed, host, port)
+    log.info("stereo 起流: %ds 场景 (%d 事件, %d 站 %s) @ %sx → %s:%s",
+             int(params.duration_s), len(events), len(params.sites),
+             "/".join(params.sites), speed, host, port)
 
     buses = {cam: Bus(site=site, sensor_id=cam, broker_host=host, port=port)
-             for cam in ("eo-a", "eo-b")}
+             for cam in params.sites}
     stats = {cam: {"msgs": 0, "nonempty": 0} for cam in buses}
     t0_wall = time.monotonic()
     for t, cam, msg in events:
@@ -94,7 +98,7 @@ def run(broker_host: str | None = None, broker_port: int | None = None,
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="SkyFalcon 双站 EO 仿真节点 (M4 R2)")
+    ap = argparse.ArgumentParser(description="SkyFalcon EO 站组仿真节点 (M4 R2/R3)")
     ap.add_argument("--host", default=None, help="broker host")
     ap.add_argument("--port", type=int, default=None, help="broker port")
     ap.add_argument("--speed", type=float, default=None, help="回放加速倍率")
@@ -102,9 +106,19 @@ def main() -> None:
     ap.add_argument("--duration", type=float, default=None,
                     help="场景时长（秒，默认 30）")
     ap.add_argument("--seed", type=int, default=None, help="噪声种子")
+    ap.add_argument("--sites", default=None,
+                    help="逗号分隔参与站（默认 eo-a,eo-b；三站组网 "
+                         "eo-a,eo-b,eo-c）")
     args = ap.parse_args()
+    sites = None
+    if args.sites:
+        sites = tuple(s.strip() for s in args.sites.split(",") if s.strip())
+        from sim.stereo import STEREO_RIG
+        bad = [s for s in sites if s not in STEREO_RIG]
+        if bad:
+            ap.error(f"未注册的站: {bad}（注册表: {sorted(STEREO_RIG)}）")
     run(broker_host=args.host, broker_port=args.port, replay_speed=args.speed,
-        site=args.site, duration_s=args.duration, seed=args.seed)
+        site=args.site, duration_s=args.duration, seed=args.seed, sites=sites)
 
 
 if __name__ == "__main__":

@@ -1,11 +1,13 @@
-"""双站立体视觉仿真（M4 R2）：3D 目标 + 两 EO 站像素观测。
+"""EO 站组仿真（M4 R2→R3）：3D 目标 + N 站像素观测。
 
-设计：docs/00-research/3d-localization-survey.md R2 路线 + 契约 v1.5 §4c。
+设计：docs/00-research/3d-localization-survey.md 路线 C/D + 契约 v1.5 §4c。
 - 相机模型：针孔、水平朝向（无 roll/pitch），焦距 f_px=960（FOV≈90°）；
-- 基线：eo-a（西 150m）↔ eo-b（东 150m），相向对看，各高 30m；
-- 目标：ENU 3D 匀速 + 正弦机动（e/n/u 三轴），穿行两站之间；
-- 产物：双站 detect 流（meas_type=point、frame=local——各站自己的相机
-  像素系）+ truth3d（N×4 [e, n, u, present]，25fps）。
+- 站网：eo-a（西 150m）↔ eo-b（东 150m）相向对看 + eo-c（北 200m，
+  高 25m）朝南——三角几何正交视线（多站 bearing 观测性，survey §2）；
+- 目标：ENU 3D 匀速 + 正弦机动（e/n/u 三轴），穿行站网中心；
+- 产物：N 站 detect 流（meas_type=point、frame=local——各站自己的相机
+  像素系）+ truth3d（N×4 [e, n, u, present]，25fps）；
+- StereoParams.sites 选择参与站（默认双站 = R2 基线场景，数值不动）。
 
 外参真相（STEREO_RIG）与 cloud/fusion/stereo.py 同值——两侧独立副本、
 契约测试断言投影往返恒等（同 SENSOR_EXTRINSICS 模式，防数值漂移）。
@@ -22,12 +24,14 @@ import numpy as np
 
 from sim.render import iso_utc
 
-# ---- 双站相机外参（world ENU；与 cloud/fusion/stereo.py STEREO_RIG 同值） ----
+# ---- EO 站组外参（world ENU；与 cloud/fusion/stereo.py STEREO_RIG 同值） ----
 
 STEREO_RIG: dict[str, dict] = {
     "eo-a": {"pos": (-150.0, 0.0, 30.0), "yaw_deg": 0.0,
              "f_px": 960.0, "center_px": (960.0, 540.0)},
     "eo-b": {"pos": (150.0, 0.0, 30.0), "yaw_deg": 180.0,
+             "f_px": 960.0, "center_px": (960.0, 540.0)},
+    "eo-c": {"pos": (0.0, 200.0, 25.0), "yaw_deg": 270.0,
              "f_px": 960.0, "center_px": (960.0, 540.0)},
 }
 
@@ -72,6 +76,8 @@ class StereoParams:
     sigma_px: float = 3.0      # 像素噪声（1σ）
     pd: float = 1.0            # 检测概率（R2 隔离检测噪声以外的因素）
     seed: int = 77
+    sites: tuple[str, ...] = ("eo-a", "eo-b")   # 参与站（R3 三站组网
+                               # 传 eo-a/eo-b/eo-c；默认 = R2 基线）
     # 目标运动（ENU，米）：e 匀速穿越，n/u 正弦机动
     e0: float = -60.0
     ve: float = 4.0            # m/s（穿行方向）
@@ -123,8 +129,8 @@ def stereo_stream(truth: np.ndarray, fps: int, epoch_start_s: float,
     输出与 sim.msim 雷达/声学流同构（meas_type=point、frame=local：
     本站相机像素系；契约 v1.5 §4c——local 语义=传感器本地系）。
     """
-    rng = np.random.default_rng(params.seed if cam_id == "eo-a"
-                                 else params.seed + 1)
+    rng = np.random.default_rng(params.seed + list(STEREO_RIG).index(cam_id))
+    # 站噪声序列由注册表序唯一决定（eo-a/+0、eo-b/+1——R2 数值不变）
     duration = truth.shape[0] / fps
     k = 0
     meas_no = 0

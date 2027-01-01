@@ -23,6 +23,7 @@ from cloud.fusion.stereo import (
     ray_dir,
     track_payload,
     triangulate,
+    triangulate_multi,
 )
 from sim.stereo import (
     STEREO_DEFAULT,
@@ -38,10 +39,10 @@ _EPOCH_S = 1767225600.0  # sim.render.EPOCH_START_S 同值
 
 
 def _merged_messages(params=None):
-    """双站流物化 + 合并时间轴（edge/stereo_node._merged_events 同构，无 MQTT）。"""
+    """站组流物化 + 合并时间轴（edge/stereo_node._merged_events 同构，无 MQTT）。"""
     params = params or STEREO_DEFAULT
     msgs = []
-    for cam in ("eo-a", "eo-b"):
+    for cam in params.sites:
         for msg in stereo_stream(truth3d(params), params.fps, _EPOCH_S, cam, params):
             t = datetime.fromisoformat(
                 msg["frame_ts"].replace("Z", "+00:00")).timestamp()
@@ -212,3 +213,121 @@ def test_d_track_bad_envelope_rejected() -> None:
         assert "u" in str(e) or "ENU" in str(e)
     else:
         raise AssertionError("pos_3d.u out of bounds must be rejected")
+
+
+# ── R3 多站组网（超定 LS + 离群剔除 + 数据驱动降级 + 时钟偏差） ──
+
+_R3_PARAMS = dict(sites=("eo-a", "eo-b", "eo-c"))
+
+
+def _run_fusion(msgs) -> tuple[StereoFusion, list[float]]:
+    """回放 → (fusion, 逐配对 3D 误差样本)。同 test_stereo_fusion 单轨口径。"""
+    sf = StereoFusion()
+    truth = truth3d()
+    errs: list[float] = []
+    last_hits = 0
+    for _t, cam, msg in msgs:
+        sf.feed_detect({"source": cam, "ts": msg["frame_ts"], "data": msg})
+        for tr in sf._tracks:
+            if tr.hits > last_hits and tr.hits >= 2:
+                last_hits = tr.hits
+                fi = int(round((tr.last_meas_t - _EPOCH_S) * 25))
+                if 0 <= fi < truth.shape[0]:
+                    errs.append(math.dist(
+                        (tr.e, tr.n, tr.u), tuple(map(float, truth[fi][:3]))))
+    return sf, errs
+
+
+def test_multistatic_noiseless_exact() -> None:
+    """3 站无噪声 → LS 超定三角化恢复真值 <0.5m，残差 ~0。"""
+    for t in (2.0, 15.0, 27.5):
+        p = target_pos_at(t)
+        obs = []
+        for cam in _R3_PARAMS["sites"]:
+            uv = project(cam, p)
+            assert uv is not None, f"{cam} 后方采样点 t={t}"
+            obs.append((cam, uv[0], uv[1]))
+        res = triangulate_multi(obs, [3.0, 3.0, 3.0])
+        assert res is not None, f"t={t}: triangulate_multi returned None"
+        mid, residual, _cov = res
+        assert math.dist(mid, p) < 0.5, f"t={t}: err {math.dist(mid, p):.3f} m"
+        assert residual < 1e-6, f"t={t}: residual {residual}"
+
+
+def test_multistatic_p95_beats_dual() -> None:
+    """同 seed 同轨迹：3 站 P95 显著优于双站（正交视线几何增益）。"""
+    from sim.stereo import StereoParams
+    dual = StereoParams()
+    tri3 = StereoParams(**_R3_PARAMS)
+    sf2, errs2 = _run_fusion(_merged_messages(dual))
+    sf3, errs3 = _run_fusion(_merged_messages(tri3))
+    assert len(sf3.active_tracks()) == 1, "3 站应单航迹"
+    p95_2 = float(np.percentile(errs2, 95))
+    p95_3 = float(np.percentile(errs3, 95))
+    print(f"[r3] P95 dual={p95_2:.3f}m tri={p95_3:.3f}m")
+    assert p95_3 < p95_2 - 0.3, \
+        f"3 站无几何增益: dual {p95_2:.3f} vs tri {p95_3:.3f}"
+
+
+def test_multistatic_outlier_rejected() -> None:
+    """eo-c 观测 +80px 粗差 → 离群剔除，精度回落双站水平（~3m 内）。"""
+    from sim.stereo import StereoParams
+    msgs = _merged_messages(StereoParams(**_R3_PARAMS))
+    biased = []
+    for t, cam, msg in msgs:
+        if cam == "eo-c":
+            for det in msg["detections"]:
+                det["bbox"][0] += 80.0     # u 向粗差（画幅内：960±340）
+        biased.append((t, cam, msg))
+    sf, errs = _run_fusion(biased)
+    assert len(sf.active_tracks()) == 1, "粗差被剔除后应仍单航迹"
+    p95 = float(np.percentile(errs, 95))
+    print(f"[r3] outlier-biased P95={p95:.3f}m")
+    assert p95 < 3.5, f"离群剔除失效: P95 {p95:.3f} m"
+
+
+def test_multistatic_clock_skew_20ms() -> None:
+    """eo-c 帧时刻 +20ms（NTP 级偏差）→ 配对窗 0.1s 内仍收敛。"""
+    from sim.stereo import StereoParams
+    msgs = _merged_messages(StereoParams(**_R3_PARAMS))
+    skewed = []
+    for t, cam, msg in msgs:
+        if cam == "eo-c":
+            dt = datetime.fromisoformat(
+                msg["frame_ts"].replace("Z", "+00:00"))
+            from datetime import timedelta
+            msg = dict(msg, frame_ts=(
+                dt + timedelta(milliseconds=20)).strftime(
+                "%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z")
+        skewed.append((t, cam, msg))
+    sf, errs = _run_fusion(skewed)
+    assert len(sf.active_tracks()) == 1, "时钟偏差下应仍单航迹"
+    p95 = float(np.percentile(errs, 95))
+    print(f"[r3] clock-skew P95={p95:.3f}m")
+    assert p95 < 3.0, f"NTP 级偏差破坏收敛: P95 {p95:.3f} m"
+
+
+def test_multistatic_degraded_two_stations() -> None:
+    """数据驱动降级：fusion 缺省全站注册，仅喂 a/b 流 → 仍单轨工作。"""
+    sf = StereoFusion()   # sites 缺省 = 注册表全站（eo-c 槽恒空）
+    for _t, cam, msg in _merged_messages():     # 默认 params = a/b 双站流
+        sf.feed_detect({"source": cam, "ts": msg["frame_ts"], "data": msg})
+    active = sf.active_tracks()
+    assert len(active) == 1, f"降级应仍单航迹: {len(active)}"
+    assert active[0].sensor_ids == {"eo-a", "eo-b"}
+
+
+def test_multistatic_payload_sensor_ids() -> None:
+    """3 站 payload：sensor_ids 全站 + pos_3d.method=stereo 过契约校验。"""
+    from sim.stereo import StereoParams
+    sf = StereoFusion()
+    for _t, cam, msg in _merged_messages(StereoParams(**_R3_PARAMS)):
+        sf.feed_detect({"source": cam, "ts": msg["frame_ts"], "data": msg})
+    tr = sf.active_tracks()[0]
+    assert tr.sensor_ids == {"eo-a", "eo-b", "eo-c"}, tr.sensor_ids
+    msg = {"schema": "sf.v1", "type": "track", "site": "testbed",
+           "source": "fusion-01", "ts": "2026-12-30T04:00:00.000Z",
+           "seq": 1, "data": track_payload(tr)}
+    validate(msg)
+    assert msg["data"]["sensor_ids"] == ["eo-a", "eo-b", "eo-c"]
+    assert msg["data"]["pos_3d"]["method"] == "stereo"
