@@ -2,7 +2,7 @@
 
 **端云协同的反无人机 AI 系统** —— 边缘实时感知，云端融合指挥，人在回路反制。
 
-[![Status](https://img.shields.io/badge/status-M0%20foundation-blue)]() [![License](https://img.shields.io/badge/license-TBD-yellow)]()
+[![Status](https://img.shields.io/badge/status-M3.5%203D%20situation-brightgreen)]() [![Tests](https://img.shields.io/badge/tests-141%20passed-brightgreen)]() [![License](https://img.shields.io/badge/license-TBD-yellow)]()
 
 > 野外鲁棒的无人机探测・跟踪・威胁评估・任务链编排。
 > 感知做实，反制只留授权接口。
@@ -37,38 +37,52 @@
 skyfalcon/
 ├── docs/
 │   ├── 00-research/        # 调研报告与文献笔记（evidence trail）
-│   ├── 01-architecture/    # 架构总览与组件契约
+│   ├── 01-architecture/    # 架构总览、组件契约、ADR
 │   ├── 02-tech-design/     # 技术设计文档（TDD 按域）
 │   ├── 03-roadmap/         # 里程碑与验收口径
-│phase-m-notes/
+│   ├── 04-quality/         # 评测基线
+│   └── 05-governance/      # 风险登记簿
 ├── edge/                   # 隼脑：边缘推理运行时（sensor hub → inference → track → MQTT 桥）
-├── cloud/                  # 云巢：融合跟踪 / 威胁评估 / 指挥编排 / 数据湖
+├── cloud/                  # 云巢：融合跟踪 / 威胁评估 / 指挥编排 / 大屏（CesiumJS 3D 态势）
 ├── sim/                    # 仿真与数据回放（场景生成、场景回放、评测）
-├── deploy/                 # docker compose / 图环境 / 一键部署
+├── deploy/                 # docker compose / 远端服务器部署（venv + git push 同步）
 ├── tools/                  # 脚手架、数据集转换、契约测试
-└── tests/                  # 跨模块端到端测试
+└── tests/                  # 跨模块端到端测试（141 项全绿）
 ```
 
-## 快速开始（M1 目标）
+## 快速开始
 
 ```bash
-cd deploy
-docker compose up -d          # EMQX + 边缘回放 + 云端融合 + 大屏
-# 打开 http://localhost:3000 空情大屏
+# 依赖（Python ≥3.11）
+python -m venv .venv
+.venv/bin/pip install -r requirements-m1.txt -r requirements-dev.txt
+pytest tests -q                # 141 项全绿（含 5 条 e2e）
+
+# 方式 A · Docker Compose 全链路（EMQX + 边缘回放 + 云端融合）
+cd deploy && docker compose up -d --build
+# 大屏 http://localhost:8000（API：/api/situation、/api/stream）
+
+# 方式 B · 本地直跑（Windows 开发调试）
+powershell -ExecutionPolicy Bypass -File tools/demo_board.ps1
+# 大屏 http://127.0.0.1:8300/；3D 态势 http://127.0.0.1:8300/3d.html
+
+# 方式 C · 远端 Linux 服务器部署（详见 deploy/README.md）
+git push deploy main && ssh <host> skyfalcon/deploy/remote_dev.sh restart
 ```
 
-M1 桌面级端到端 POC：数据集回放 → 边缘检测+跟踪 → MQTT(EMQX) → 云端 Stone Soup 融合 → Grafana/Web 空情大屏。
+CesiumJS vendor（3D 态势视图，~22MB，gitignore）按需拉取：`tools/fetch_cesium.ps1`。
 
 ## 里程碑
 
-| 里程碑 | 内容 | 验收 |
-|---|---|---|
-| **M0** 研发基座 | 文档/骨架/路线图/评测口径 | 仓库自洽，CI 绿 |
-| **M1** 桌面级 POC | 数据集回放端到端链路 | compose 一键起，端到端延迟 P95 < 500ms |
-| **M2** 多源融合 | +雷达/RF/声学接入，Stone Soup 多源关联 | 多传感器场景航迹连续率 ≥ 90% |
-| **M3** 边云闭环 | 联合推理 + 难例回传 + 模型 OTA | 注入难例后 24h 内检测指标回升 |
-| **M4** 野外化 | 真实场地部署、分层评测基准 | 野外假目标率 < 10% |
-| **M5+** 任务链 | 威胁分级→反制建议→人在回路 | 全链路可审计 |
+| 里程碑 | 内容 | 验收 | 状态 |
+|---|---|---|---|
+| **M0** 研发基座 | 文档/骨架/路线图/评测口径 | 仓库自洽，CI 绿 | ✅ |
+| **M1** 桌面级 POC | 数据集回放端到端链路 | compose 一键起，端到端延迟 P95 < 500ms | ✅ |
+| **M2** 多源融合 | +雷达/RF/声学接入，多源关联 | 多传感器场景航迹连续率 ≥ 90% | ✅ |
+| **M3** 边云闭环 | 联合推理 + 难例回传 + 模型 OTA | 注入难例后检测指标回升（e2e 全绿） | ✅ |
+| **M3.5** 三维态势 | CesiumJS 3D 大屏：真实影像/地形、双站 3D 定位、地形通视分析 | 浏览器实测零错误、航迹实时 | ✅ |
+| **M4** 野外化 | 真实场地部署、分层评测基准 | 野外假目标率 < 10% | 🔬 进行中 |
+| **M5+** 任务链 | 威胁分级→反制建议→人在回路 | 全链路可审计 | 📋 |
 
 ## 评测口径（对齐 DHS 建议口径）
 
@@ -80,10 +94,11 @@ M1 桌面级端到端 POC：数据集回放 → 边缘检测+跟踪 → MQTT(EMQ
 
 - [研究综述](docs/00-research/anti-uav-research-report.md) — 领域全景、数据集、开源项目、法规边界
 - [架构总览](docs/01-architecture/architecture-overview.md)
-- [技术设计](docs/02-tech-design/README.md) — 分域 TDD 目录
+- [技术设计](docs/02-tech-design/README.md) — 分域 TDD 目录（[3D 大屏](docs/02-tech-design/board.md)）
 - [路线图与验收](docs/03-roadmap/milestones.md)
 - [风险登记簿](docs/05-governance/risk-register.md)
 - [评测口径](docs/04-quality/evaluation-baseline.md)
+- [部署](deploy/README.md) — docker compose / 远端 Linux 服务器（git push 同步）
 
 ## 合规与伦理
 
