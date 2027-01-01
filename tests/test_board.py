@@ -200,6 +200,55 @@ def test_static_3d_page_real_imagery_guard(client: TestClient) -> None:
     assert "gridLayer.alpha = 0.5" in flat     # 网格降为叠加层
 
 
+def test_geometry_api_judgement_source(client: TestClient) -> None:
+    """/api/geometry（E 三维 geofence）：tier 阈值与威胁判据常量同源——
+    改 assess.py 距离分档后两视图自动同步（展示=判据守卫）；
+    未注入（独立 board 栈）503。"""
+    # 未注入：503（/api/ota 同款兜底口径）
+    r = client.get("/api/geometry")
+    assert r.status_code == 503
+    # 注入 cloud.main 判据快照后：内容与 assessor 参数一致
+    from cloud.main import build_assessor, geometry_payload
+    from cloud.threat.assess import DIST_CRITICAL, DIST_HIGH, DIST_MEDIUM
+    client.app.state.geometry_snapshot = lambda: geometry_payload(build_assessor())
+    g = client.get("/api/geometry").json()
+    assert [t["ratio"] for t in g["tiers"]] == [DIST_CRITICAL, DIST_HIGH, DIST_MEDIUM]
+    assert [t["level"] for t in g["tiers"]] == ["critical", "high", "medium"]
+    assert g["core_px"] == [[960.0, 540.0]]
+    assert g["view_radius_px"] == 1100.0
+    assert g["ceil_m"] == 50.0     # 低空判据高度（立体空域上限联动）
+    assert g["m_per_px"] == 0.05   # geo.py SITE_CALIB 同源
+
+
+def test_static_3d_page_geofence_guard(client: TestClient) -> None:
+    """E 三维 geofence 守卫：立体警戒空域（分档嵌套圆柱）+ 判据几何
+    从 /api/geometry 取（503/离线回退 sim 几何仍画，坐标诚实）。"""
+    r = client.get("/3d.html")
+    flat = r.text.replace("\r\n", "\n")
+    assert "fetch(\"/api/geometry\")" in flat           # 判据同源拉取
+    assert "GEO_FALLBACK" in flat                       # 回退几何
+    assert "drawGeofence" in flat
+    assert "extrudedHeight: new Cesium.CallbackProperty(" in flat  # 拉伸成体积
+    assert "height: new Cesium.CallbackProperty(() => GROUND.site, false)" in flat
+    assert "TIER_COLORS = { critical: RED, high: AMBER, medium: GREEN }" in flat
+    assert "立体 50m 低空带" in flat                    # 图例诚实标注
+    assert "50m 以上按平面距离轴评估" in flat
+
+
+def test_static_2d_page_geofence_guard(client: TestClient) -> None:
+    """2D 分级色环（board.md §2 设计承诺兑现）：像素域半径 = tier
+    ratio × view_radius_px（与威胁距离轴同口径），几何同源拉取。"""
+    r = client.get("/")
+    flat = r.text.replace("\r\n", "\n")
+    assert "保护核心圈" in flat
+    assert "fetch(\"/api/geometry\")" in flat
+    assert "ctx.arc(core[0] * sx, core[1] * sy, r * sx, 0, 2 * Math.PI)" in flat
+    assert 'TIER_COLORS = { critical: "#d93a3a", high: "#e0a800", medium: "#84b745" }' in flat
+    # TDZ 防回归（实测教训）：sx/sy 声明必须在色环绘制之前——
+    # 声明顺序错会导致首帧 ReferenceError，rAF 链断裂、画布全白
+    assert flat.index("const sx = W / 1920") < flat.index("ctx.arc(core[0] * sx")
+
+
 def test_situation_empty(client: TestClient) -> None:
     r = client.get("/api/situation")
     assert r.status_code == 200

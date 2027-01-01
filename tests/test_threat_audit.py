@@ -81,6 +81,8 @@ def test_append_and_roundtrip(tmp_path, monkeypatch):
     # 参数快照：实际生效值（sim 默认场地）
     assert rec["params"]["view_radius"] == VIEW_RADIUS
     assert rec["params"]["low_alt_m"] == 50.0
+    # 距离轴回放复算需要核心点（NIST AU-3 完整要素：依据什么参数）
+    assert rec["params"]["core_points"] == [[960.0, 540.0]]
 
 
 def test_append_only_two_alerts(tmp_path, monkeypatch):
@@ -109,10 +111,11 @@ def test_params_snapshot_reflects_overrides():
     assert snap["view_radius"] == 410.0
     assert snap["speed_high_px"] == 60.0
     assert snap["low_alt_m"] == 30.0
-    assert set(snap) == {"view_radius", "speed_high_px", "speed_medium_px",
-                         "approach_angle_deg", "derank_delay_s",
-                         "loiter_speed_px", "loiter_radius_px",
-                         "loiter_t_s", "low_alt_m"}
+    assert snap["core_points"] == [[960.0, 540.0]]
+    assert set(snap) == {"core_points", "view_radius", "speed_high_px",
+                         "speed_medium_px", "approach_angle_deg",
+                         "derank_delay_s", "loiter_speed_px",
+                         "loiter_radius_px", "loiter_t_s", "low_alt_m"}
 
 
 def test_track_evidence_3d_u():

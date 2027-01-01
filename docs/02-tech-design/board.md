@@ -60,6 +60,7 @@ board 每收到一条 track 消息：`lag = wall_now - wall_of(ts)`（含 REPLAY
 - **部署形态**：`cloud/board/static/vendor/cesium/`（约 21MB，`.gitignore`d，`tools/fetch_cesium.py` 一键拉取校验）+ `static/3d.html` + server 挂 `/static`、`/vendor`、`/3d.html` 三路由（鉴权同 `/`）。`index.html` 页头可切换战术/三维两视图。
 - **验证方法**：Chrome headless `--screenshot`（30s 超时等 Cesium JS 全载）+ PIL 像素分析（网格灰线/站点绿/告警红/琥珀计数）替代 vision API（外部限速时）；netlog `URL_REQUEST_START_JOB` 确认零外连。
 - **已知限制**：headless 截图需 30s（5.8MB 主 JS + 慢本地 loopback，疑似 uvicorn 事件循环忙，e2e 场景无此问题）；SSE 长连接页禁用 `--virtual-time-budget`（死锁）。
+- **三维 geofence（E，2027-01-01）**：立体警戒空域 = 分档嵌套圆柱（critical 0.15R 红 / high 0.35R 琥珀 / medium 0.60R 绿，俯视=同心环、侧视=体积——业界 protected volume 口径；椭圆 `extrudedHeight` 拉伸，底/顶高程随 D2-a 地形采样）。几何真值从 `GET /api/geometry` 下发（board 内部 API，非 MQTT 契约——`/api/ota` 同款 `app.state` 注入 + 503 兜底）：tier 阈值直引 `assess.py` DIST 常量、ceil_m = 低空判据 50m——**展示与判据同源**（`SF_CORE_POINTS`/`SF_VIEW_RADIUS` 部署覆盖后两视图自动同步）；503/离线回退 sim 几何。图例明示「50m 以上按平面距离轴评估」（低空判据带 ≠ 上方不管）。2D 视图同步兑现 §2 的「保护核心圈（分级色环）」设计承诺（像素域半径与距离轴同口径）。判据层距离轴 3D 化（含 u 的 3D 距离）为后置拍板项（RULESET v2.2 候选——2D 轨无 u，评估口径分裂须先拍板）。
 
 ## 8. 与契约关系
 

@@ -186,6 +186,10 @@ const cv = document.getElementById("cv");
 const ctx = cv.getContext("2d");
 let tracks = [];
 let alertCount = 0;
+/* E 三维 geofence 同源几何（/api/geometry，503 回退不画——2D 像素系
+   与判据同口径）：core_px/view_radius_px/tiers 直用像素域 */
+let geo2d = null;
+const TIER_COLORS = { critical: "#d93a3a", high: "#e0a800", medium: "#84b745" };
 
 function resize() {
   const r = cv.parentElement.getBoundingClientRect();
@@ -209,6 +213,22 @@ function draw() {
   for (let y = 0; y < H; y += 60) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
   // 真实世界 1920×1080 → 画布等比
   const sx = W / 1920, sy = H / 1080;
+  // 保护核心圈（board.md §2 分级色环；E geofence 判据同源——像素域半径
+  // = tier ratio × view_radius_px，与威胁距离轴完全同口径）
+  if (geo2d) for (const core of geo2d.core_px) {
+    for (const t of geo2d.tiers) {
+      const r = t.ratio * geo2d.view_radius_px;
+      ctx.strokeStyle = TIER_COLORS[t.level] || "#a1a1aa";
+      ctx.lineWidth = t.level === "critical" ? 2 : 1.5;
+      ctx.beginPath();
+      ctx.arc(core[0] * sx, core[1] * sy, r * sx, 0, 2 * Math.PI);
+      ctx.stroke();
+      if (t.level === "critical") {   // 核心环极淡填充，强化「进环即危急」读图
+        ctx.fillStyle = "rgba(217,58,58,.05)";
+        ctx.fill();
+      }
+    }
+  }
   const now = Date.now();
   for (const t of tracks) {
     const px = t.state.x * sx, py = t.state.y * sy;
@@ -248,6 +268,16 @@ function draw() {
   requestAnimationFrame(draw);
 }
 requestAnimationFrame(draw);
+
+/* 分级色环几何（判据同源）：一次性拉取，503/失败保持 null 不画（2D 有
+   网格参照，不虚构环位——与 3D 回退 sim 几何的口径差异见 3d.html） */
+fetch("/api/geometry")
+  .then(r => {
+    if (r.status === 401) { location.replace("/login.html"); return {}; }
+    return r.json();
+  })
+  .then(g => { if (g && g.core_px) geo2d = g; })
+  .catch(() => {});
 
 function refreshSituation() {
   fetch("/api/situation").then(r => r.json()).then(s => {

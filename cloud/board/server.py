@@ -172,6 +172,21 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=503, detail="OTA 未接入")
         return snapshot()
 
+    @app.get("/api/geometry")
+    async def geometry(request: Request) -> dict[str, Any]:
+        """场地几何（E 三维 geofence）：威胁判据几何参数下发。
+
+        快照函数由 cloud.main 注入（app.state.geometry_snapshot，从
+        ThreatAssessor 提取 core/view_radius/tier 阈值）——展示与判据
+        同源（SF_CORE_POINTS/SF_VIEW_RADIUS 部署覆盖后两视图自动同步）。
+        未注入（独立 board 测试）返回 503——前端回退 sim 默认几何。
+        """
+        require_user(request)
+        snapshot = getattr(app.state, "geometry_snapshot", None)
+        if snapshot is None:
+            raise HTTPException(status_code=503, detail="场地几何未接入")
+        return snapshot()
+
     async def reset_lag() -> None:
         """新回放会话：清 lag 样本、航迹与补放窗口（跨会话混合会污染
         P95 口径，且旧轮航迹 last_update 停在老时间轴——新轮时间跳回

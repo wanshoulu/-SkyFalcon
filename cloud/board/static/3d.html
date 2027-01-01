@@ -239,6 +239,9 @@
     <span class="k" style="background:#84b745"></span>巡航
     <span class="k" style="background:#e0a800;margin-left:.5rem"></span>高速(&gt;15m/s)
     <span class="k" style="background:#d93a3a;margin-left:.5rem"></span>告警<br>
+    警戒空域（分档圆柱·立体 50m 低空带）：<span class="k" style="background:#d93a3a"></span>危急
+    <span class="k" style="background:#e0a800"></span>高
+    <span class="k" style="background:#84b745"></span>监视 · 50m 以上按平面距离轴评估<br>
     虚垂线 = 50m 等高平面投影（mono EO/IR 无测高）· 金字塔体 = EO/IR 视场（直下视）<br>
     站点→目标虚线 = 通视线（绿=通视 · 红=地形遮挡）
     <!-- 地形归因直显：ArcGISTiledElevationTerrainProvider 的 credit 传参在
@@ -285,6 +288,20 @@ const M_PER_DEG = 111320;
 
 const GREEN = "#84b745", AMBER = "#e0a800", RED = "#d93a3a",
       ZINC4 = "#a1a1aa", ZINC5 = "#71717a";
+
+/* ── E 三维 geofence：立体警戒空域（分档嵌套圆柱）──────────────
+ * 几何真值从 /api/geometry 取（判据同源：SF_CORE_POINTS/
+ * SF_VIEW_RADIUS 部署覆盖自动同步）；未接入时回退 sim 默认
+ * （与 cloud.main CORE_POINTS/VIEW_RADIUS 同源假设）。高度 =
+ * 低空判据带 ceil_m（50m）——50m 以上目标仍按平面距离轴评估。 */
+const GEO_FALLBACK = {
+  core_px: [[960, 540]], view_radius_px: 1100, ceil_m: 50,
+  m_per_px: 0.05, img_center_px: [960, 540],
+  tiers: [{ level: "critical", ratio: 0.15 }, { level: "high", ratio: 0.35 },
+          { level: "medium", ratio: 0.60 }],
+};
+const TIER_COLORS = { critical: RED, high: AMBER, medium: GREEN };
+let GEO = GEO_FALLBACK;
 
 /* 运行态：trackId → {geo, vx, vy, quality, lastSeen} */
 const tracks = new Map();
@@ -417,6 +434,44 @@ viewer.entities.add({
       { color: Cesium.Color.fromCssColorString(GREEN).withAlpha(.5) }),
   },
 });
+
+/* ── E 三维 geofence：立体警戒空域实体 ──────────────────────────
+ * 分档嵌套圆柱（protected volume 业界口径：俯视=同心分级环，
+ * 侧视=体积）——ellipse + extrudedHeight 拉伸，底/顶高程随地形
+ * 采样就位（D2-a 同款 CallbackProperty 读 GROUND.site）。
+ * 像素→ENU 与 geo.py 同口径（east=(x−cx)·mpp, north=−(y−cy)·mpp）。 */
+function drawGeofence() {
+  const [cx, cy] = GEO.img_center_px;
+  for (const core of GEO.core_px) {
+    const e0 = (core[0] - cx) * GEO.m_per_px;
+    const n0 = -(core[1] - cy) * GEO.m_per_px;
+    for (const t of GEO.tiers) {
+      const r = t.ratio * GEO.view_radius_px * GEO.m_per_px;
+      if (!(r > 0)) continue;
+      const col = Cesium.Color.fromCssColorString(TIER_COLORS[t.level] || ZINC5);
+      viewer.entities.add({
+        position: new Cesium.CallbackProperty(
+          () => at(e0, n0, GROUND.site + GEO.ceil_m / 2), false),
+        ellipse: {
+          semiMajorAxis: r, semiMinorAxis: r,
+          material: col.withAlpha(.07),
+          height: new Cesium.CallbackProperty(() => GROUND.site, false),
+          extrudedHeight: new Cesium.CallbackProperty(
+            () => GROUND.site + GEO.ceil_m, false),
+          outline: true, outlineColor: col.withAlpha(.55),
+        },
+      });
+    }
+  }
+}
+fetch("/api/geometry")
+  .then(r => {
+    if (r.status === 401) { location.replace("/login.html"); return {}; }
+    return r.json();
+  })
+  .then(g => { if (g && g.core_px) GEO = g; })
+  .catch(() => {})
+  .finally(() => drawGeofence());   // 503/离线：回退 sim 几何仍画
 
 /* ── 航迹实体（per track，CallbackProperty 逐帧取当前态）──── */
 const entityByTrack = new Map();

@@ -27,6 +27,9 @@ from cloud.fusion.stereo import STEREO_RIG, StereoFusion
 from cloud.fusion.stereo import track_payload as stereo_payload
 from cloud.ota_manager import OtaManager
 from cloud.threat.assess import (
+    DIST_CRITICAL,
+    DIST_HIGH,
+    DIST_MEDIUM,
     FORBIDDEN_ADVICE_KEYWORDS,
     RULESET_VERSION,
     ThreatAssessor,
@@ -62,6 +65,26 @@ def build_assessor() -> ThreatAssessor:
     if os.environ.get("SF_VIEW_RADIUS"):
         radius = float(os.environ["SF_VIEW_RADIUS"])
     return ThreatAssessor(core_points=core, view_radius=radius)
+
+
+def geometry_payload(assessor: ThreatAssessor) -> dict[str, Any]:
+    """判据几何快照（E 三维 geofence）：board /api/geometry 数据源。
+
+    展示与判据同源——tier 阈值直引 assess 常量（改判据分档后两视图
+    自动同步）；ceil_m 取低空判据高度（立体警戒空域的低空带）。
+    """
+    from cloud.fusion.geo import SITE_CALIB
+
+    return {
+        "core_px": [list(c) for c in assessor.core_points],
+        "view_radius_px": assessor.view_radius,
+        "tiers": [{"level": "critical", "ratio": DIST_CRITICAL},
+                  {"level": "high", "ratio": DIST_HIGH},
+                  {"level": "medium", "ratio": DIST_MEDIUM}],
+        "ceil_m": assessor.low_alt_m,
+        "m_per_px": SITE_CALIB["m_per_px"],
+        "img_center_px": list(SITE_CALIB["center_px"]),
+    }
 
 TRACK_HZ = 2.0        # 融合航迹发布节拍（契约 §1）
 HEARTBEAT_S = 1.0     # 心跳周期
@@ -171,6 +194,7 @@ async def run(host: str = "127.0.0.1", port: int = 1883,
     )
     app = create_app()
     app.state.ota_snapshot = ota.snapshot  # board /api/ota 数据源
+    app.state.geometry_snapshot = lambda: geometry_payload(assessor)  # /api/geometry
     ingest = app.state.ingest
 
     # 大屏先起（独立 task）

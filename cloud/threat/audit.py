@@ -37,6 +37,7 @@ def params_snapshot(assessor: ThreatAssessor) -> dict[str, Any]:
     （SF_VIEW_RADIUS 等）——版本号 + 参数快照双保险，回放可精确复算。
     """
     return {
+        "core_points": [list(c) for c in assessor.core_points],
         "view_radius": assessor.view_radius,
         "speed_high_px": assessor.speed_high_px,
         "speed_medium_px": assessor.speed_medium_px,
