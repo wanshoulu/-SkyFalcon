@@ -333,7 +333,8 @@ class _Kalman3D:
         h_mat[0, 0] = h_mat[1, 2] = h_mat[2, 4] = 1.0
         y = z - h_mat @ self.x
         s_mat = h_mat @ self.P @ h_mat.T + r_mat
-        k_mat = self.P @ h_mat.T @ np.linalg.inv(s_mat)
+        # solve 替代 inv（审查 #7；S 对称，solve 语义等价）
+        k_mat = np.linalg.solve(s_mat, (self.P @ h_mat.T).T).T
         self.x = self.x + k_mat @ y
         ikh = np.eye(6) - k_mat @ h_mat
         self.P = ikh @ self.P @ ikh.T + k_mat @ r_mat @ k_mat.T  # Joseph 保对称
@@ -582,9 +583,10 @@ def track_payload(tr: StereoTrack) -> dict[str, Any]:
         "track_id": tr.track_id,
         "state": {"x": round(tr.x, 3), "y": round(tr.y, 3),
                   "vx": round(tr.vx, 3), "vy": round(tr.vy, 3)},
+        # 元素序 {x,y,vx,vy}（契约 §4 注记；滤波器状态序 [e,ve,n,vn,u,vu]）
         "covariance_diag": [
-            round(p_mat[0, 0] / mpp ** 2, 3), round(p_mat[1, 1] / mpp ** 2, 3),
-            round(p_mat[2, 2] / mpp ** 2, 3), round(p_mat[3, 3] / mpp ** 2, 3)],
+            round(p_mat[0, 0] / mpp ** 2, 3), round(p_mat[2, 2] / mpp ** 2, 3),
+            round(p_mat[1, 1] / mpp ** 2, 3), round(p_mat[3, 3] / mpp ** 2, 3)],
         "last_update": _iso(tr.last_meas_t),
         "sensor_ids": sorted(tr.sensor_ids),
         "quality": round(tr.quality, 3),

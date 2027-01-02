@@ -17,6 +17,10 @@ R12（关联向量化）：全量马氏矩阵批量化（预测 + 2×2 新息协
 算完），逐对标量 distance()（copy+predict+update+inv）在 au410 负载
 （11 dets × 25 tracks）实测 51.6ms/帧 → 向量化 <1ms。等价性与性能
 基准：tests/test_fusion_perf.py；口径记录 fusion.md §12。
+审查 #7（v0.4，fusion.md §13）：covariance_diag 真实输出（P 对角线，
+契约 §4 元素序 {x,y,vx,vy}）+ 增益求解 solve 替代 inv。GNN 匈牙利
+关联同期实现并实测回退——au410 真实数据连续率 80%→73.33%（机制
+见 §13），维持 §11 排序贪心。
 stonesoup 组件在本文件内组装（GaussianState + ConstantVelocity 转移模型）。
 """
 
@@ -49,6 +53,9 @@ class FusedTrack:
     # 仅 bbox 类量测记录（point 足迹 2σ 方框不是目标真实尺寸）。
     last_w_px: float = 0.0
     last_h_px: float = 0.0
+    # 契约 §4 covariance_diag：状态协方差对角线（px² / px²·s⁻²），元素序
+    # 同 state {x,y,vx,vy}（审查 #7：恒 0 占位 → P 对角真实输出）。
+    cov_diag: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
 
     @property
     def quality(self) -> float:
@@ -155,12 +162,13 @@ class _Kalman:
         meas = np.array([[1.0, 0, 0, 0], [0, 0, 1.0, 0]])  # 量测矩阵（记 H）
         z = np.array([[zx], [zy]])
         r_mat = np.diag(list(r_diag))
-        innov_cov = meas @ self.cov @ meas.T + r_mat  # 记 S
-        gain = self.cov @ meas.T @ np.linalg.inv(innov_cov)  # 卡尔曼增益（记 K）
+        innov_cov = meas @ self.cov @ meas.T + r_mat  # 记 S（对称）
+        # K = P·Hᵀ·S⁻¹：solve（LU 解方程）替代显式 inv（审查 #7）
+        gain = np.linalg.solve(innov_cov, (self.cov @ meas.T).T).T
         innov = z - meas @ self.state
         self.state = self.state + gain @ innov
         self.cov = (np.eye(4) - gain @ meas) @ self.cov
-        return float((innov.T @ np.linalg.inv(innov_cov) @ innov)[0, 0])
+        return float((innov.T @ np.linalg.solve(innov_cov, innov))[0, 0])
 
     def distance(self, zx: float, zy: float, ts: datetime,
                  r_diag: tuple[float, float] = (9.0, 9.0)) -> float:
@@ -228,7 +236,8 @@ class FusionEngine:
         frame = data.get("frame", "site")
         # 逐帧 1-1 贪心关联（§11）：先算全量 (检测, 航迹) 马氏矩阵，
         # 按距离升序分配；已分配的检测/航迹不再参与后续配对——杂波
-        # 检测不再能把目标航迹「偷走」（旧逐检测贪心无 1-1 约束的根因）。
+        # 检测不再能把目标航迹「偷走」（GNN 全局最优方案已实测回退，
+        # 见 §13：贪心「最小对优先」天然保护紧协方差的真目标航迹）。
         tids = list(self._tracks.keys())
         meas_type = data.get("meas_type", "bbox")
         dets_site: list[tuple[float, float, tuple[float, float], float, float]] = []
@@ -302,6 +311,10 @@ class FusionEngine:
             m.y = float(kf.state[2, 0])
             m.vx = float(kf.state[1, 0])
             m.vy = float(kf.state[3, 0])
+            # 契约 §4 covariance_diag（审查 #7）：P 对角真实输出，元素序
+            # {x,y,vx,vy}（滤波器状态序为 [x,vx,y,vy]，此处换序）
+            m.cov_diag = (float(kf.cov[0, 0]), float(kf.cov[2, 2]),
+                          float(kf.cov[1, 1]), float(kf.cov[3, 3]))
             out.append(m)
         return out
 
@@ -367,7 +380,14 @@ class FusionEngine:
         dets_site: list[tuple[float, float, tuple[float, float], float, float]],
         ts: datetime,
     ) -> list[tuple[float, int, int]]:
-        """门限内配对列表 (d², det_idx, track_idx)；排序由调用方做。"""
+        """门限内配对列表 (d², det_idx, track_idx)；排序由调用方做。
+
+        GNN（匈牙利全局最优 1-1）曾在此实现并实测回退（au410 连续率
+        80%→73.33%，机制与证据见 fusion.md §13）：全局总代价最优会把
+        真目标检测让给马氏距离相近的杂波幽灵轨——贪心「全局最小对
+        优先」天然保护维护良好的真轨（紧 P → 最小 d² 永远先配）。
+        """
         d2 = self._assoc_matrix(tids, dets_site, ts)
         rows, cols = np.nonzero(d2 < self.assoc_gate)
-        return [(float(d2[r, c]), int(c), int(r)) for r, c in zip(rows, cols, strict=False)]
+        return [(float(d2[r, c]), int(c), int(r))
+                for r, c in zip(rows, cols, strict=False)]

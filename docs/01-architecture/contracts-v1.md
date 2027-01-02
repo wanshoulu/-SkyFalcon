@@ -133,7 +133,9 @@
 
 - `track_id`：云端融合航迹 ID，格式 `T{int}`（2D 融合）或 `D{int}`（v1.5 §4c 双站 3D 航迹）。
 - `state`：融合滤波器状态（像素坐标系，M1）。
-- `covariance_diag`：状态协方差对角线，4 元数组。
+- `covariance_diag`：状态协方差对角线，4 元数组；元素序同 `state` 字段
+  {x, y, vx, vy}（2027-01-02 澄清注记，2D 融合与 stereo 水平投影统一此序，
+  见 fusion.md §13）。
 - `quality`：航迹质量 0–1（基于更新次数/新息范数启发式）。
 - 浮点序列化：state/cov 值四舍五入到 3 位小数（体积与可读性平衡）。
 
@@ -202,7 +204,7 @@
 - 双站航迹独立编址：`track_id` 用 `D{int}`（与 2D 融合的 `T{int}`
   隔离，两引擎并跑不冲突）。§4 `state` 对双站航迹 = 3D 位置的水平
   投影（ENU → site 像素平面，geo.py 标定逆变换），威胁评估与大屏
-  复用像素口径；`covariance_diag` 为投影像素²。
+  复用像素口径；`covariance_diag` 为投影像素²（元素序同 §4 state 注记）。
 
 ## 5. alert 消息（云→屏）
 

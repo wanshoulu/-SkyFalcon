@@ -125,7 +125,8 @@ def _track_payload(t: FusedTrack, last_update_iso: str) -> dict[str, Any]:
         "track_id": t.track_id,
         "state": {"x": round(t.x, 3), "y": round(t.y, 3),
                   "vx": round(t.vx, 3), "vy": round(t.vy, 3)},
-        "covariance_diag": [0.0, 0.0, 0.0, 0.0],  # M1 简化：滤波器协方差不外发
+        # 契约 §4：P 对角真实输出（审查 #7；元素序 {x,y,vx,vy}）
+        "covariance_diag": [round(v, 3) for v in t.cov_diag],
         "last_update": last_update_iso,
         "sensor_ids": sorted(t.sensor_ids),
         "quality": round(t.quality, 3),
