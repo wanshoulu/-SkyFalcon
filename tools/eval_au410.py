@@ -26,7 +26,7 @@ sys.path.insert(0, str(ROOT))
 from edge.detect.detector import BlobDetector  # noqa: E402
 from edge.detect.validator import SemanticValidator  # noqa: E402
 from edge.track.tracker import IoUTracker  # noqa: E402
-from sim.metrics import track_continuity  # noqa: E402
+from sim.metrics import mot_metrics, track_continuity  # noqa: E402
 from sim.prerender import CHUNK_FRAMES  # noqa: E402
 
 
@@ -69,6 +69,8 @@ def run_pipeline(prefix: Path, detect_sigma: float = 3.0,
     out = [{"track_id": k, "samples": v} for k, v in tracks_out.items()]
     truth_list = [[(float(r[0]), float(r[1]))] if r[2] else [] for r in truth[:, 0, :]]
     cont = track_continuity(truth_list, out, tol_px=tol_px)
+    # 标准 MOT 口径（IDF1/IDSW/MOTA，MOTChallenge；evaluation-baseline §1.2 M4 增补）
+    mot = mot_metrics(truth_list, out, tol_px=tol_px)
 
     # false-track:逐航迹统计容差内命中真值的样本数
     false_tracks = 0
@@ -143,6 +145,7 @@ def run_pipeline(prefix: Path, detect_sigma: float = 3.0,
         "n_frames": meta["n_frames"],
         "presence": int(truth[:, :, 2].sum()),
         "continuity": cont["overall"],
+        "mot": mot,
         "n_out_tracks": len(tracks_out),
         "false_tracks": false_tracks,
         "false_tracks_per_hour": round(false_tracks / dur_h, 1) if dur_h else None,
@@ -173,13 +176,16 @@ def main() -> int:
                     help="最小连通域面积")
     ap.add_argument("--min-confirm-speed-px", type=float, default=0.0,
                     help="静态杂波抑制速度门限(px/帧,au410 校准 0.8)")
+    ap.add_argument("--semantic-thr", type=float, default=0.0,
+                    help="M4 路线②语义过滤门限(0=关,基线 0.2)")
     args = ap.parse_args()
 
     results = []
     for p in args.prefixes:
         r = run_pipeline(p, detect_sigma=args.detect_sigma,
                          min_area_px=args.min_area_px,
-                         min_confirm_speed_px=args.min_confirm_speed_px)
+                         min_confirm_speed_px=args.min_confirm_speed_px,
+                         semantic_thr=args.semantic_thr)
         print(json.dumps(r, ensure_ascii=False))
         results.append(r)
 

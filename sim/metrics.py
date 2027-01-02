@@ -7,6 +7,8 @@ M1 实现项：
 - e2e_latency_p95(samples) —— P95（含 REPLAY_SPEED 修正后的 lag）
 - packet_loss(seq_total, seq_gaps) —— 丢包率
 - pd_at_r / false_track_rate —— M2+ 生效（M1 合成场景像素口径占位）
+- mot_metrics(truth, tracks, tol_px) —— M4 标准 MOT 口径（IDF1/IDSW/MOTA，
+  evaluation-baseline §1.2 M4 增补；motmetrics = MOTChallenge 官方实现）
 """
 from __future__ import annotations
 
@@ -91,6 +93,72 @@ def e2e_latency_p95(lag_samples_ms: list[float]) -> float:
     # 最近邻法（n-1 线性插值折中，M1 用最近邻）
     k = max(0, min(len(s) - 1, round(0.95 * (len(s) - 1))))
     return float(s[k])
+
+
+def mot_metrics(
+    truth: list[list[tuple[float, float]] | None],
+    tracks: list[dict],
+    tol_px: float = 20.0,
+) -> dict:
+    """标准 MOT 指标（IDF1/IDSW/MOTA，MOTChallenge 口径）。
+
+    输入与 track_continuity 同构（truth: 每帧真值位置列表，None=无；
+    tracks: [{"track_id", "samples": [(fi, x, y)]}]）。口径（evaluation-baseline
+    §1.2 M4 增补）：欧氏中心距离门限 tol_px（同连续率容差）；真值身份 =
+    帧内位置索引；帧序列 = 真值长度与输出最大帧 +1 取大（假轨超出真值
+    帧数的样本计入 FP——MOTA 的时间维度假目标量）。
+
+    motmetrics 延迟导入的理由（区别于 R11）：本函数只在评测工具/单测路径
+    调用，不在 e2e 延迟打点链上；避免给全部 e2e/远端环境强加 pandas 传递
+    依赖（sim.metrics 被 m1/m2/m15 e2e import）。
+    """
+    try:
+        import motmetrics as mm  # noqa: PLC0415
+    except ImportError as exc:  # 明确报错：评测工具路径的可选依赖
+        raise RuntimeError(
+            "mot_metrics 需要 motmetrics（MIT，MOTChallenge 官方实现）："
+            "pip install motmetrics（依赖登记 requirements-dev.txt）"
+        ) from exc
+    track_at: dict[int, dict[str, tuple[float, float]]] = defaultdict(dict)
+    n_max_frame = len(truth)
+    for t in tracks:
+        for fi, x, y in t["samples"]:
+            track_at[fi][t["track_id"]] = (x, y)
+            n_max_frame = max(n_max_frame, fi + 1)
+    if n_max_frame == 0:  # 无真值无输出：全零口径（不进入 NaN 报告）
+        return {"idf1": 0.0, "idsw": 0, "mota": 0.0,
+                "fp": 0, "fn": 0, "precision": 0.0, "recall": 0.0}
+    # 假设 ID → 稳定整数（motmetrics 事件表内部按数值列转 float，
+    # 字符串 track_id 需映射；帧间一致即可，映射顺序不影响指标）
+    tid_int = {t["track_id"]: i for i, t in enumerate(tracks)}
+    acc = mm.MOTAccumulator(auto_id=True)  # auto-id：逐帧顺序 update 不显式传 frameid
+    for fi in range(n_max_frame):
+        positions = (truth[fi] if fi < len(truth) else None) or []
+        h_at = track_at.get(fi, {})
+        # 距离矩阵（行=真值索引，列=假设）；> tol_px → nan（motmetrics
+        # 语义：nan = 不可行配对，参与最优分配但不产生匹配）
+        dists = []
+        for gx, gy in positions:
+            row = []
+            for x, y in h_at.values():
+                d = ((gx - x) ** 2 + (gy - y) ** 2) ** 0.5
+                row.append(d if d <= tol_px else float("nan"))
+            dists.append(row)
+        acc.update(list(range(len(positions))),
+                   [tid_int[h] for h in h_at], dists)
+    mh = mm.metrics.create()
+    row = mh.compute(acc, metrics=[
+        "idf1", "num_switches", "mota", "num_false_positives", "num_misses",
+        "precision", "recall"], name="").iloc[0]
+    return {
+        "idf1": round(float(row.idf1), 3),
+        "idsw": int(row.num_switches),
+        "mota": round(float(row.mota), 3),
+        "fp": int(row.num_false_positives),
+        "fn": int(row.num_misses),
+        "precision": round(float(row.precision), 3),
+        "recall": round(float(row.recall), 3),
+    }
 
 
 def packet_loss(seq_last: int, gaps: int) -> float:
