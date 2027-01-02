@@ -302,6 +302,46 @@ def test_static_3d_page_audio_guard(client: TestClient) -> None:
     assert "!msg.replay && (msg.data.level === \"high\"" in flat  # 声音只响实时帧
 
 
+def test_static_statusbar_guard(client: TestClient) -> None:
+    """G #13 态势状态条守卫（2D/3D 双页一致）：数据源/帧/fps/回放倍率/
+    数据集时间——值班员一眼看清「现在在演什么」（回放段、加速几倍）。
+    数据集时间与墙钟并排（审查 #13 痛点：告警 ts 是数据集时间轴）。"""
+    for path, page in (("/", "2D"), ("/3d.html", "3D")):
+        flat = client.get(path).text.replace("\r\n", "\n")
+        assert 'id="statusbar"' in flat, f"{page} 页缺状态条"
+        for field in ("sb-source", "sb-frames", "sb-fps",
+                      "sb-speed", "sb-dts", "sb-wall"):
+            assert f'id="{field}"' in flat, f"{page} 页状态条漏字段 {field}"
+        assert "renderStatusbar(s.meta)" in flat, f"{page} 页未消费 situation meta"
+        # 降级安全：meta 未注入（board 独立跑）时不炸（if (!meta) return）
+        assert "if (!meta) return" in flat
+
+
+def test_situation_meta_roundtrip() -> None:
+    """G #13 数据面：update_meta 注入 → /api/situation meta 回显；
+    None 值不覆盖（心跳缺项时保留旧值）；board 独立跑默认全 None。"""
+    with TestClient(create_app()) as c2:
+        # 独立跑（无 cloud 心跳注入）：meta 存在且全 None → 前端降级 —
+        sit = c2.get("/api/situation").json()
+        assert sit["meta"] == {"source": None, "frames": None, "fps": None,
+                               "speed_est": None, "data_ts": None}
+        # cloud 心跳注入（模拟 main.py 1Hz 调用）
+        c2.app.state.update_meta(source="au410/103046_1_8", frames=1234,
+                                 fps=12.5, speed_est=1.5,
+                                 data_ts="2026-10-01T10:30:46Z")
+        sit = c2.get("/api/situation").json()
+        assert sit["meta"]["source"] == "au410/103046_1_8"
+        assert sit["meta"]["frames"] == 1234
+        assert sit["meta"]["fps"] == 12.5
+        assert sit["meta"]["speed_est"] == 1.5
+        assert sit["meta"]["data_ts"] == "2026-10-01T10:30:46Z"
+        # None 缺项不覆盖旧值（update_meta 过滤 None）
+        c2.app.state.update_meta(fps=None, frames=1300)
+        sit = c2.get("/api/situation").json()
+        assert sit["meta"]["fps"] == 12.5   # 保留
+        assert sit["meta"]["frames"] == 1300  # 覆盖
+
+
 def test_situation_empty(client: TestClient) -> None:
     r = client.get("/api/situation")
     assert r.status_code == 200

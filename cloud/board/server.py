@@ -62,6 +62,11 @@ def create_app() -> FastAPI:
         "lag_samples": [],     # (recv_wallclock, msg_ts) 对
         "history": deque(),    # (recv_wall, msg) 环形窗口 → SSE 补放（board.md §4）
         "subs": [],            # asyncio.Queue 列表
+        # 态势状态条（G #13）：数据源/帧数/fps/回放倍率/数据集时间。
+        # 值由 cloud 主循环心跳注入（update_meta）；独立跑 board
+        # （无 cloud）时保持 None → 前端降级显示 —
+        "meta": {"source": None, "frames": None, "fps": None,
+                 "speed_est": None, "data_ts": None},
     }
     lock = asyncio.Lock()
 
@@ -126,6 +131,19 @@ def create_app() -> FastAPI:
                 q.put_nowait(msg)
             except asyncio.QueueFull:
                 pass  # 慢消费者丢帧（大屏语义允许）
+
+    def update_meta(**kw: Any) -> None:
+        """态势状态条数据注入（G #13；cloud 主循环 1Hz 心跳调用）。
+
+        单 event loop 线程内调用（cloud 主循环与 situation handler 同
+        loop），dict 赋值原子，无需持锁。board 独立跑（无 cloud）时
+        无人调用，meta 维持 None。
+        """
+        for k in state["meta"]:
+            if kw.get(k) is not None:
+                state["meta"][k] = kw[k]
+
+    app.state.update_meta = update_meta
 
     async def ingest(msg: dict[str, Any], lag_ms: float) -> None:
         """云端主循环调用：消息入大屏。
@@ -210,6 +228,7 @@ def create_app() -> FastAPI:
                 "tracks": list(state["tracks"].values()),
                 "alert_count": state["alert_total"],
                 "lag": build_stats(state["lag_samples"]),
+                "meta": dict(state["meta"]),  # 态势状态条（G #13）
             }
 
     @app.get("/api/alerts")

@@ -214,6 +214,10 @@ async def run(host: str = "127.0.0.1", port: int = 1883,
     frames_t0 = time.monotonic()
     replay_epoch_start: float | None = None  # 数据集时间轴 → 墙钟映射
     last_msg_epoch: float | None = None
+    speed_est: float | None = None   # 实际回放倍率估计（状态条 G #13）
+    last_meta_epoch: float | None = None
+    last_meta_wall: float | None = None
+    last_frame_ts: str | None = None  # 最新 detect 帧的数据集时间（ISO）
     session_no = 1
     rf_ctx: dict[str, Any] | None = None  # 最近 RF 触发上下文（alert 判据）
     ota_task: asyncio.Task | None = None   # 聚合寻优任务（单飞）
@@ -275,6 +279,19 @@ async def run(host: str = "127.0.0.1", port: int = 1883,
             mapped_wall = wall_epoch_start + \
                 (msg_epoch - replay_epoch_start) / replay_speed
             replay_lag_ms = (wall_now - mapped_wall) * 1000.0
+            # 实际回放倍率估计（态势状态条 G #13）：数据集时间推进率
+            # Δt_data/Δt_wall 的 EMA——不信任 SF_REPLAY_SPEED 声明值
+            # （edge --speed 与 cloud env 可能不一致，推导值自愈口径
+            # 分裂）。回跳（session reset）或异常样本直接丢弃。
+            if (last_meta_epoch is not None and last_meta_wall is not None
+                    and wall_now > last_meta_wall):
+                inst = (msg_epoch - last_meta_epoch) / (wall_now - last_meta_wall)
+                if 0.0 < inst < 50.0:
+                    speed_est = inst if speed_est is None else \
+                        0.8 * speed_est + 0.2 * inst
+            last_meta_epoch = msg_epoch
+            last_meta_wall = wall_now
+            last_frame_ts = frame_ts
             n_frames += 1
 
             # track.last_update 用数据集时间轴（frame_ts；契约 §2a），
@@ -357,6 +374,13 @@ async def run(host: str = "127.0.0.1", port: int = 1883,
                 last_heartbeat = wall_now
                 fps = n_frames / max(1e-9, wall_now - frames_t0)
                 bus.publish_heartbeat(replay_lag_ms, fps, _now_iso())
+                # 态势状态条注入（G #13）：数据源=fusion 寻优前缀、
+                # 帧数/fps=detect 消费口径、倍率=推导值、数据集时间
+                # =最新 frame_ts——值班员一眼看清「现在在演什么」
+                app.state.update_meta(
+                    source=ota.data_prefix, frames=n_frames,
+                    fps=round(fps, 1), speed_est=speed_est,
+                    data_ts=last_frame_ts)
 
             # M3 增量学习闭环：难例 → 云端聚合寻优（to_thread 隔离，
             # 不阻塞检测流消费；单飞：上一轮未完成不重复触发）。
